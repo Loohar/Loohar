@@ -39,6 +39,11 @@ export function errorHandler(error, req, res, next) {
     console.warn("Unhandled unique constraint violation.", { method: req.method, route, target });
     return res.status(409).json({ error: "Unique constraint violation", details: error.meta });
   }
+  // An update or delete scoped to the caller's restaurant that matches nothing is a missing record,
+  // not a server fault. The response names nothing, so it cannot confirm another tenant's record.
+  if (error.code === "P2025") {
+    return res.status(404).json({ error: "Record not found", code: "RECORD_NOT_FOUND" });
+  }
   if (["P1000", "P1001", "P1002", "P1017"].includes(error.code)) {
     console.error("Database unavailable. Start PostgreSQL and verify DATABASE_URL.", error.message);
     return res.status(503).json({ error: "Database unavailable. Start PostgreSQL and verify DATABASE_URL." });
