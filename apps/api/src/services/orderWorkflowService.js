@@ -1,3 +1,4 @@
+import { temporaryTestTaxNotice } from "./temporaryTestTax.js";
 import crypto from "crypto";
 import { prisma } from "../config/prisma.js";
 import { appUrl, driverAppUrl } from "../config/urls.js";
@@ -70,7 +71,8 @@ export function receiptOrderInclude() {
     statusHistory: { orderBy: { createdAt: "asc" } },
     delivery: { include: { driver: { include: { user: true } }, statusHistory: { orderBy: { createdAt: "asc" } } } },
     payment: true,
-    restaurantOrderPayment: { include: { refunds: true } }
+    restaurantOrderPayment: { include: { refunds: true } },
+    taxSnapshot: { select: { provider: true } }
   };
 }
 
@@ -323,11 +325,11 @@ function receiptRestaurant(order) {
   };
 }
 
-function totalsTextRows(totals, payment) {
+function totalsTextRows(totals, payment, taxLabel = "Tax") {
   return [
     ["Subtotal", money(totals.subtotalCents)],
     totals.discountCents ? ["Discount", `-${money(totals.discountCents)}`] : null,
-    ["Tax", money(totals.taxCents)],
+    [taxLabel, money(totals.taxCents)],
     totals.restaurantTipCents ? ["Restaurant tip", money(totals.restaurantTipCents)] : null,
     totals.driverTipCents ? ["Driver tip", money(totals.driverTipCents)] : null,
     totals.deliveryFeeCents ? ["Delivery fee", money(totals.deliveryFeeCents)] : null,
@@ -375,6 +377,8 @@ export function buildReceiptPayload(order, { kind = "customer", trackingToken, f
     : settledPayment;
   const qr = receiptQrCodes(order, trackingToken, receiptType);
   const issuedAt = new Date();
+  const testTaxNotice = temporaryTestTaxNotice(order.taxSnapshot?.provider);
+  const notices = [receiptType === "GUEST_CHECK" ? "GUEST CHECK - UNPAID - NOT A PAYMENT RECEIPT" : null, testTaxNotice].filter(Boolean);
 
   return {
     receipt: {
@@ -428,8 +432,8 @@ export function buildReceiptPayload(order, { kind = "customer", trackingToken, f
       websiteUrl: webAppOrigin()
     },
     text: {
-      totals: totalsTextRows(totals, payment),
-      notice: receiptType === "GUEST_CHECK" ? "GUEST CHECK - UNPAID - NOT A PAYMENT RECEIPT" : null,
+      totals: totalsTextRows(totals, payment, testTaxNotice ? "Tax (TEST RATE)" : "Tax"),
+      notice: notices.join(" | ") || null,
       footer: receiptType === "GUEST_CHECK" ? "Amount due - not a payment receipt" : "Powered by Loohar"
     }
   };

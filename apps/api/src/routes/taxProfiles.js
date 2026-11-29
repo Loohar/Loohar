@@ -6,6 +6,7 @@ import { validate } from "../middleware/validate.js";
 import {
   acknowledgeAndActivateTaxProfile,
   createManualVerifiedTaxProfile,
+  createTemporaryTestTaxProfile,
   getTaxWorkspace,
   refreshLocationTaxProfile,
   resolveLocationTaxProfile,
@@ -143,6 +144,20 @@ router.post("/:restaurantId/locations/:locationId/tax-profile/manual", requireRo
       locationId: req.params.locationId,
       actorUserId: req.user.id,
       configuration: { ...req.body, verifiedBy: req.user.id }
+    });
+    res.status(201).json({ profile });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// Platform administrator only, and only for restaurants the server configuration authorizes.
+router.post("/:restaurantId/locations/:locationId/tax-profile/temporary-test", requireRole("SUPER_ADMIN"), validate(z.object({ params: locationParams })), async (req, res, next) => {
+  try {
+    const profile = await createTemporaryTestTaxProfile({
+      restaurantId: req.resolvedRestaurantId,
+      locationId: req.params.locationId,
+      actorUserId: req.user.id
     });
     res.status(201).json({ profile });
   } catch (error) {

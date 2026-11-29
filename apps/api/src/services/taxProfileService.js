@@ -13,6 +13,16 @@ import {
   taxProviderOperationalStatus,
   validateBusinessAddress
 } from "./taxDomain.js";
+import { TEMPORARY_TEST_TAX_PROVIDER, temporaryTestTaxAllowedForRestaurant } from "./temporaryTestTax.js";
+
+// The classification lives on the restaurant, so it is read again each time rather than trusted from
+// the day the test profile was created.
+async function assertTemporaryTestTaxAllowed(restaurantId) {
+  const restaurant = await prisma.restaurant.findUnique({ where: { id: restaurantId }, select: { id: true, tenantClassification: true } });
+  if (!temporaryTestTaxAllowedForRestaurant(restaurant)) {
+    throw new TaxServiceError("The temporary testing tax is not authorized for this restaurant.", { status: 403, code: "TAX_TEST_PROVIDER_NOT_ALLOWED" });
+  }
+}
 
 function errorStatus(code) {
   if (["TAX_ADDRESS_REQUIRED", "TAX_ADDRESS_INVALID", "TAX_ADDRESS_NOT_FOUND"].includes(code)) return TAX_PROFILE_STATUS.ADDRESS_REQUIRED;
@@ -428,6 +438,36 @@ export async function createManualVerifiedTaxProfile({ restaurantId, locationId,
   return profileShape(profile);
 }
 
+export async function createTemporaryTestTaxProfile({ restaurantId, locationId, actorUserId }) {
+  await assertTemporaryTestTaxAllowed(restaurantId);
+  const location = await locationForTenant({ restaurantId, locationId });
+  const address = normalizeBusinessAddress(location);
+  const configuration = await taxProviderFor(TEMPORARY_TEST_TAX_PROVIDER).getTaxConfiguration({
+    restaurantId,
+    locationId,
+    address,
+    effectiveAt: new Date(),
+    requestedBy: actorUserId
+  });
+  const { profile } = await createCandidateProfile({ restaurantId, locationId, configuration, actorUserId });
+  await updateLocationTaxState({
+    location,
+    status: TAX_PROFILE_STATUS.REVIEW_REQUIRED,
+    code: "TAX_PROFILE_REVIEW_REQUIRED",
+    message: "Temporary testing tax. Not for real sales. Acknowledge to activate for testing.",
+    normalizedAddress: validateBusinessAddress(address).address,
+    addressValidationStatus: "VALID"
+  });
+  await audit({
+    actorUserId,
+    restaurantId,
+    action: "tax.profile.temporary_test_created",
+    entityId: profile.id,
+    metadata: { locationId, taxRateBps: profile.taxRateBps, expiresAt: profile.expiresAt?.toISOString() || null, configurationVersion: profile.configurationVersion }
+  });
+  return profileShape(profile);
+}
+
 function activationValidation(profile, now = new Date()) {
   if (!profile) throw new TaxServiceError("Tax profile not found.", { status: 404, code: "TAX_PROFILE_NOT_FOUND" });
   if (profile.status !== TAX_PROFILE_STATUS.REVIEW_REQUIRED) {
@@ -497,6 +537,7 @@ export async function acknowledgeAndActivateTaxProfile({ restaurantId, locationI
   validatedLocationAddress(location);
   const candidate = await prisma.locationTaxProfile.findFirst({ where: { id: profileId, restaurantId, locationId } });
   activationValidation(candidate);
+  if (candidate.provider === TEMPORARY_TEST_TAX_PROVIDER) await assertTemporaryTestTaxAllowed(restaurantId);
   if (configurationVersion !== candidate.configurationVersion) {
     throw new TaxServiceError("The tax profile changed. Review the current version before activation.", {
       status: 409,
@@ -651,6 +692,10 @@ export async function findValidLocationTaxConfiguration({ restaurantId, location
     orderBy: [{ effectiveAt: "desc" }, { verifiedAt: "desc" }, { updatedAt: "desc" }]
   });
   if (!isActiveTaxProfile(profile, asOf)) return null;
+  if (profile.provider === TEMPORARY_TEST_TAX_PROVIDER) {
+    const restaurant = await prisma.restaurant.findUnique({ where: { id: restaurantId }, select: { id: true, tenantClassification: true } });
+    if (!temporaryTestTaxAllowedForRestaurant(restaurant)) return null;
+  }
   return taxSnapshot(profile);
 }
 

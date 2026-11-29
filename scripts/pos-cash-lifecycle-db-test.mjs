@@ -1,0 +1,395 @@
+// End-to-end cash register lifecycle with the temporary testing tax. Disposable local database only.
+//   LOOHAR_TEST_DATABASE_URL=postgresql://user@127.0.0.1:5432/db \
+//   node --experimental-test-module-mocks --test scripts/pos-cash-lifecycle-db-test.mjs
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { after, before, mock, test } from "node:test";
+
+const databaseUrl = process.env.LOOHAR_TEST_DATABASE_URL || "";
+let host = ""; try { host = new URL(databaseUrl).hostname; } catch {}
+if (!["127.0.0.1", "localhost", "::1"].includes(host)) {
+  console.log("SKIP POS cash lifecycle DB test: set LOOHAR_TEST_DATABASE_URL to a disposable local database.");
+  process.exit(0);
+}
+Object.assign(process.env, {
+  DATABASE_URL: databaseUrl, DIRECT_URL: databaseUrl, NODE_ENV: "test", EMAIL_PROVIDER: "console",
+  JWT_SECRET: randomBytes(24).toString("hex"), REFRESH_TOKEN_SECRET: randomBytes(24).toString("hex"), MFA_ENCRYPTION_KEY: randomBytes(32).toString("hex"),
+  LOOHAR_TEST_TAX_ENABLED: "true", LOOHAR_TEST_TAX_RESTAURANT_IDS: ""
+});
+const quiet = () => {};
+console.log = console.info = console.warn = console.error = quiet;
+
+// Plan entitlements are certified by their own suites; this test isolates money behaviour.
+mock.module(new URL("../apps/api/src/middleware/entitlements.js", import.meta.url).href, {
+  namedExports: {
+    assertFeatureForRestaurant: async () => true,
+    assertUsageLimitForRestaurant: async () => true,
+    assertUsageWithinEntitlement: () => true,
+    featureGuard: () => (req, res, next) => next(),
+    loadRestaurantEntitlements: async () => ({})
+  }
+});
+
+const api = (path) => import(new URL(`../apps/api/src/${path}`, import.meta.url).href);
+const express = (await import("express")).default;
+const bcrypt = (await import("bcrypt")).default;
+const { prisma } = await api("config/prisma.js");
+const { errorHandler } = await api("middleware/errorHandler.js");
+const mfa = await api("services/mfaService.js");
+
+const app = express();
+app.use(express.json({ limit: "1mb" }));
+app.use("/api/auth", (await api("routes/auth.js")).default);
+app.use("/api/restaurants", (await api("routes/pos.js")).default);
+app.use("/api/restaurants", (await api("routes/taxProfiles.js")).default);
+app.use("/api/restaurants", (await api("routes/restaurant.js")).default);
+app.use(errorHandler);
+
+const run = `cash${Date.now().toString(36)}`;
+let server;
+let base;
+const S = {};
+
+async function call(method, path, { token, headers = {}, body } = {}) {
+  const response = await fetch(base + path, {
+    method,
+    headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}), ...headers },
+    body: method === "GET" ? undefined : JSON.stringify(body ?? {}),
+    signal: AbortSignal.timeout(30000)
+  });
+  const json = await response.json().catch(() => ({}));
+  return { status: response.status, json };
+}
+
+async function makeUser(role, restaurantId, label) {
+  const password = `Aa1!${randomBytes(18).toString("base64url")}`;
+  const email = `${label}-${run}@example.test`;
+  const user = await prisma.user.create({ data: { email, name: label, role, restaurantId, passwordHash: await bcrypt.hash(password, 10), passwordChangedAt: new Date() } });
+  if (restaurantId) await prisma.restaurantStaff.create({ data: { restaurantId, userId: user.id, role, active: true } });
+  const login = await call("POST", "/api/auth/login", { body: { email, password } });
+  assert.equal(login.status, 200, `${label} sign-in`);
+  let token = login.json.token || login.json.accessToken;
+  if (mfa.roleRequiresMfa(role)) {
+    const start = await call("POST", "/api/auth/mfa/enroll/start", { token });
+    const secret = start.json.enrollment?.secret || start.json.enrollment?.manualEntryKey;
+    const code = mfa.generateTotp(mfa.base32Decode(secret.replace(/\s/g, "")), mfa.totpStep());
+    const done = await call("POST", "/api/auth/mfa/enroll/confirm", { token, body: { code, currentPassword: password } });
+    assert.equal(done.status, 200, `${label} two-step enrolment`);
+    token = done.json.token || done.json.accessToken;
+  }
+  return { ...user, token };
+}
+
+const PRICES = { hundred: 10000, twentyFive: 2500, nineteen: 1999, fifty: 5000, free: 0 };
+
+async function makeRestaurant(label, classification) {
+  const restaurant = await prisma.restaurant.create({
+    data: {
+      name: `${run} ${label}`, slug: `${run}-${label}`, status: "ACTIVE", tenantClassification: classification,
+      locations: { create: { name: "Main", address: "100 Test Street", settingsJson: { city: "Testville", state: "CO", postalCode: "80000", country: "US" } } }
+    },
+    include: { locations: true }
+  });
+  const category = await prisma.menuCategory.create({ data: { restaurantId: restaurant.id, name: "Mains" } });
+  const items = {};
+  for (const [key, priceCents] of Object.entries(PRICES)) {
+    items[key] = await prisma.menuItem.create({ data: { restaurantId: restaurant.id, categoryId: category.id, name: `Item ${key}`, priceCents } });
+  }
+  return { restaurant, location: restaurant.locations[0], items };
+}
+
+const taxPath = (r, suffix) => `/api/restaurants/${r.restaurant.id}/locations/${r.location.id}/tax-profile/${suffix}`;
+
+async function activateTestTax(r, admin) {
+  const created = await call("POST", taxPath(r, "temporary-test"), { token: admin.token });
+  if (created.status !== 201) return created;
+  return call("POST", taxPath(r, "acknowledge"), { token: admin.token, body: { profileId: created.json.profile.id, configurationVersion: created.json.profile.configurationVersion, confirmed: true } });
+}
+
+// A register: device, PIN, unlocked POS session and an open shift on the drawer.
+async function openRegister(r, user, label, openingCashCents, existingDevice = null) {
+  const prefix = `/api/restaurants/${r.restaurant.id}/pos`;
+  const fingerprint = `${run}-${label}`;
+  let device = existingDevice;
+  if (!device) {
+    const registered = await call("POST", `${prefix}/devices`, { token: user.token, headers: { "x-loohar-device-fingerprint": fingerprint }, body: { name: label, deviceType: "MAIN_TERMINAL", locationId: r.location.id } });
+    assert.ok(registered.status < 300, `register device: ${registered.status} ${registered.json.code || registered.json.error}`);
+    device = registered.json.device;
+  }
+  const deviceHeaders = { "x-loohar-device-id": device.id, "x-loohar-device-fingerprint": fingerprint };
+  const pinned = await call("PATCH", `${prefix}/pin`, { token: user.token, headers: deviceHeaders, body: { pin: "4821" } });
+  assert.ok(pinned.status < 300, `set PIN: ${pinned.status} ${pinned.json.code}`);
+  const unlocked = await call("POST", `${prefix}/unlock`, { token: user.token, headers: deviceHeaders, body: { pin: "4821" } });
+  assert.equal(unlocked.status, 200, `unlock: ${unlocked.json.code}`);
+  const headers = { ...deviceHeaders, "x-loohar-pos-session": unlocked.json.posSessionToken };
+  const post = (path, body, extra = {}) => call("POST", `${prefix}${path}`, { token: user.token, headers: { ...headers, ...extra }, body });
+  const shift = await post("/shifts/clock-in", { cashDrawerId: device.cashDrawerId, openingCashCents });
+  assert.ok(shift.status < 300, `clock in: ${shift.status} ${shift.json.code || shift.json.error}`);
+  return {
+    r, user, device, headers, post, prefix,
+    shift: shift.json.shift,
+    drawer: () => prisma.cashDrawer.findUnique({ where: { id: device.cashDrawerId } }),
+    quote: (lines, extra = {}) => post("/quotes", { orderType: "WALK_IN", locationId: r.location.id, lineItems: lines.map(([key, quantity = 1]) => ({ menuItemId: r.items[key].id, quantity })), ...extra }),
+    pay: (quoteId, amountCents) => post("/payments/cash", { quoteId, amountCents }),
+    refund: (orderId, amountCents, reason = "Guest returned an item", key = randomBytes(16).toString("hex")) => post("/payments/cash/refund", { orderId, amountCents, reason }, { "idempotency-key": key })
+  };
+}
+
+const counts = async (restaurantId) => ({
+  orders: await prisma.order.count({ where: { restaurantId } }),
+  ledger: await prisma.cashLedgerEntry.count({ where: { restaurantId } }),
+  refunds: await prisma.restaurantRefund.count({ where: { restaurantId } })
+});
+
+before(async () => {
+  server = app.listen(0, "127.0.0.1");
+  await new Promise((resolve) => server.once("listening", resolve));
+  base = `http://127.0.0.1:${server.address().port}`;
+  S.a = await makeRestaurant("a", "INTERNAL_DEVELOPMENT");
+  S.b = await makeRestaurant("b", "INTERNAL_DEVELOPMENT");
+  S.live = await makeRestaurant("live", "STANDARD");
+  S.admin = await makeUser("SUPER_ADMIN", null, "platform-admin");
+  S.owner = await makeUser("RESTAURANT_ADMIN", S.a.restaurant.id, "owner-a");
+  S.manager = await makeUser("RESTAURANT_MANAGER", S.a.restaurant.id, "manager-a");
+  S.cashier = await makeUser("CASHIER", S.a.restaurant.id, "cashier-a");
+  S.managerB = await makeUser("RESTAURANT_MANAGER", S.b.restaurant.id, "manager-b");
+  process.env.LOOHAR_TEST_TAX_RESTAURANT_IDS = [S.a.restaurant.id, S.b.restaurant.id, S.live.restaurant.id].join(",");
+});
+
+after(async () => {
+  server?.close();
+  await prisma.$disconnect();
+});
+
+test("only a platform administrator can create the testing tax, and never for a real restaurant", async () => {
+  const byOwner = await call("POST", taxPath(S.a, "temporary-test"), { token: S.owner.token });
+  assert.equal(byOwner.status, 403, "restaurant staff cannot create it");
+
+  const forLive = await call("POST", taxPath(S.live, "temporary-test"), { token: S.admin.token });
+  assert.equal(forLive.status, 403, "a STANDARD restaurant is refused even when its id is listed");
+  assert.equal(forLive.json.code, "TAX_TEST_PROVIDER_NOT_ALLOWED");
+
+  const listed = process.env.LOOHAR_TEST_TAX_RESTAURANT_IDS;
+  process.env.LOOHAR_TEST_TAX_RESTAURANT_IDS = "";
+  assert.equal((await call("POST", taxPath(S.a, "temporary-test"), { token: S.admin.token })).status, 403, "unlisted restaurant");
+  process.env.LOOHAR_TEST_TAX_RESTAURANT_IDS = "*";
+  assert.equal((await call("POST", taxPath(S.a, "temporary-test"), { token: S.admin.token })).status, 403, "there is no wildcard");
+  process.env.LOOHAR_TEST_TAX_RESTAURANT_IDS = listed;
+  process.env.LOOHAR_TEST_TAX_ENABLED = "false";
+  assert.equal((await call("POST", taxPath(S.a, "temporary-test"), { token: S.admin.token })).status, 403, "switched off");
+  process.env.LOOHAR_TEST_TAX_ENABLED = "true";
+
+  for (const r of [S.a, S.b]) {
+    const active = await activateTestTax(r, S.admin);
+    assert.equal(active.status, 200, `activate: ${active.json.code || active.json.error}`);
+    assert.equal(active.json.profile.taxRateBps, 900);
+    assert.equal(active.json.profile.provider, "LOOHAR_TEMPORARY_TEST");
+    assert.ok(active.json.profile.expiresAt, "the testing rate always expires");
+  }
+});
+
+const CASES = [
+  { name: "case 1: $100.00", lines: [["hundred"]], subtotal: 10000, tax: 900, total: 10900, tender: 12000, change: 1100 },
+  { name: "case 2: $25.00", lines: [["twentyFive"]], subtotal: 2500, tax: 225, total: 2725, tender: 3000, change: 275 },
+  { name: "case 3: $19.99", lines: [["nineteen"]], subtotal: 1999, tax: 180, total: 2179, tender: 2500, change: 321 },
+  { name: "case 4: $50.00 with $5.00 tip", lines: [["fifty"]], extra: { tipCents: 500 }, subtotal: 5000, tax: 450, total: 5950, tender: 6000, change: 50 },
+  { name: "case 5: $100.00 less $10.00 discount", lines: [["hundred"]], extra: { discountCents: 1000 }, subtotal: 10000, tax: 810, total: 9810, tender: 10000, change: 190 },
+  { name: "exact cash, several items and quantities", lines: [["twentyFive", 2], ["nineteen", 1]], subtotal: 6999, tax: 630, total: 7629, tender: 7629, change: 0 }
+];
+
+test("the required cash cases calculate, settle and record correctly", async () => {
+  S.till = await openRegister(S.a, S.manager, "till-a", 20000);
+  S.sales = [];
+  let drawerExpected = 20000;
+  for (const c of CASES) {
+    const quoted = await S.till.quote(c.lines, c.extra);
+    assert.equal(quoted.status, 201, `${c.name}: quote ${quoted.json.code || quoted.json.error}`);
+    const quote = quoted.json.quote;
+    assert.deepEqual([quote.subtotalCents, quote.taxCents, quote.totalCents], [c.subtotal, c.tax, c.total], c.name);
+    const paid = await S.till.pay(quote.id, c.tender);
+    assert.equal(paid.status, 201, `${c.name}: pay ${paid.json.code || paid.json.error}`);
+    assert.equal(paid.json.changeDueCents, c.change, `${c.name}: change`);
+    drawerExpected += c.total;
+    assert.equal((await S.till.drawer()).currentBalanceCents, drawerExpected, `${c.name}: drawer`);
+    const order = await prisma.order.findUnique({ where: { id: paid.json.order.id }, include: { payment: true, restaurantOrderPayment: true, taxSnapshot: true } });
+    assert.deepEqual(
+      [order.taxCents, order.totalCents, order.payment.status, order.payment.amountCents, order.restaurantOrderPayment.status, order.taxSnapshot.taxRateBps, order.taxSnapshot.taxCents, order.taxSnapshot.provider],
+      [c.tax, c.total, "PAID", c.total, "PAID", 900, c.tax, "LOOHAR_TEMPORARY_TEST"], `${c.name}: stored records`);
+    assert.ok(order.taxSnapshot.createdAt);
+    S.sales.push({ ...c, quoteId: quote.id, orderId: order.id });
+  }
+  S.salesTotal = S.sales.reduce((sum, sale) => sum + sale.total, 0);
+});
+
+test("client-supplied tax and totals are ignored", async () => {
+  const quoted = await S.till.quote([["hundred"]], { taxCents: 0, totalCents: 1, taxRateBps: 0 });
+  assert.deepEqual([quoted.json.quote.taxCents, quoted.json.quote.totalCents], [900, 10900]);
+});
+
+test("receipts mark the testing rate", async () => {
+  const receipt = await call("GET", `/api/restaurants/${S.a.restaurant.id}/orders/${S.sales[0].orderId}/receipt`, { token: S.manager.token });
+  assert.equal(receipt.status, 200, `receipt ${receipt.json.error}`);
+  const document = receipt.json.receipt?.text ? receipt.json.receipt : receipt.json;
+  assert.ok(document.text.totals.some(([label, value]) => label === "Tax (TEST RATE)" && value === "$9.00"), JSON.stringify(document.text.totals));
+  assert.match(document.text.notice, /TEST TAX RATE/);
+});
+
+test("insufficient, negative and fractional tenders are rejected and record nothing", async () => {
+  const quote = (await S.till.quote([["hundred"]])).json.quote;
+  const beforeCounts = await counts(S.a.restaurant.id);
+  const drawerBefore = (await S.till.drawer()).currentBalanceCents;
+  for (const [tender, code] of [[10899, "POS_CASH_TENDER_INSUFFICIENT"], [0, "POS_CASH_TENDER_INSUFFICIENT"], [-100, "POS_CASH_TENDER_INVALID"], [10900.5, "POS_CASH_TENDER_INVALID"], [1e300, "POS_CASH_TENDER_INVALID"]]) {
+    const attempt = await S.till.pay(quote.id, tender);
+    assert.equal(attempt.status, 400, `tender ${tender}: ${attempt.status}`);
+    assert.equal(attempt.json.code, code, `tender ${tender}`);
+  }
+  assert.deepEqual(await counts(S.a.restaurant.id), beforeCounts);
+  assert.equal((await S.till.drawer()).currentBalanceCents, drawerBefore);
+});
+
+test("resubmitting and double-tapping one sale charges it once", async () => {
+  const quote = (await S.till.quote([["twentyFive"]])).json.quote;
+  const beforeCounts = await counts(S.a.restaurant.id);
+  const drawerBefore = (await S.till.drawer()).currentBalanceCents;
+  const burst = await Promise.all(Array.from({ length: 5 }, () => S.till.pay(quote.id, 3000)));
+  const succeeded = burst.filter((r) => r.status < 300);
+  assert.ok(succeeded.length >= 1, `no attempt succeeded: ${burst.map((r) => `${r.status} ${r.json.code}`).join(", ")}`);
+  assert.ok(burst.every((r) => r.status < 500), "no server errors");
+  assert.equal(new Set(succeeded.map((r) => r.json.order.id)).size, 1);
+  // A browser refresh or retry after the response was lost sends the same quote again.
+  const retry = await S.till.pay(quote.id, 3000);
+  assert.ok(retry.status < 300);
+  assert.equal(retry.json.order.id, succeeded[0].json.order.id);
+  const afterCounts = await counts(S.a.restaurant.id);
+  assert.equal(afterCounts.orders - beforeCounts.orders, 1);
+  assert.equal(afterCounts.ledger - beforeCounts.ledger, 1);
+  assert.equal((await S.till.drawer()).currentBalanceCents - drawerBefore, 2725);
+  S.salesTotal += 2725;
+});
+
+test("separate sales paid at the same moment all succeed and add up", async () => {
+  const quotes = [];
+  for (let i = 0; i < 6; i += 1) quotes.push((await S.till.quote([["twentyFive"]])).json.quote);
+  const drawerBefore = (await S.till.drawer()).currentBalanceCents;
+  const results = await Promise.all(quotes.map((quote) => S.till.pay(quote.id, 3000)));
+  assert.deepEqual(results.map((r) => r.status), Array(6).fill(201), results.map((r) => `${r.status} ${r.json.code || r.json.error || ""}`).join(", "));
+  assert.equal(new Set(results.map((r) => r.json.order.orderNumber)).size, 6, "order numbers are unique");
+  assert.equal((await S.till.drawer()).currentBalanceCents - drawerBefore, 6 * 2725);
+  S.salesTotal += 6 * 2725;
+});
+
+test("cash refunds need permission, a reason and a key, and keep the original sale", async () => {
+  const sale = S.sales[0];
+  const cashierTill = await openRegister(S.a, S.cashier, "till-a", 0, S.till.device);
+  const byCashier = await cashierTill.refund(sale.orderId, 1000);
+  assert.equal(byCashier.status, 403, `a cashier without the permission: ${byCashier.status} ${byCashier.json.code}`);
+
+  assert.equal((await S.till.refund(sale.orderId, 1000, "  ")).json.code, "POS_CASH_REFUND_REASON_REQUIRED");
+  assert.equal((await S.till.refund(sale.orderId, -1)).json.code, "POS_CASH_REFUND_AMOUNT_INVALID");
+  assert.equal((await S.till.refund(sale.orderId, 0)).json.code, "POS_CASH_REFUND_AMOUNT_INVALID");
+  assert.equal((await S.till.refund(sale.orderId, 10.5)).json.code, "POS_CASH_REFUND_AMOUNT_INVALID");
+  assert.equal((await S.till.post("/payments/cash/refund", { orderId: sale.orderId, amountCents: 100, reason: "no key" })).json.code, "REFUND_IDEMPOTENCY_KEY_REQUIRED");
+  assert.equal((await S.till.refund(sale.orderId, 10901)).json.code, "POS_CASH_REFUND_EXCEEDS_BALANCE");
+  assert.equal((await counts(S.a.restaurant.id)).refunds, 0);
+
+  const original = await prisma.restaurantOrderPayment.findUnique({ where: { orderId: sale.orderId } });
+  const drawerBefore = (await S.till.drawer()).currentBalanceCents;
+  const key = randomBytes(16).toString("hex");
+  const partial = await S.till.refund(sale.orderId, 1000, "Guest returned an item", key);
+  assert.equal(partial.status, 201, `${partial.json.code} ${partial.json.error}`);
+  assert.deepEqual([partial.json.paymentStatus, partial.json.remainingCents, partial.json.refundTaxShareCents], ["PARTIALLY_REFUNDED", 9900, 83]);
+
+  const replay = await S.till.refund(sale.orderId, 1000, "Guest returned an item", key);
+  assert.deepEqual([replay.status, replay.json.refund.id], [200, partial.json.refund.id]);
+  assert.equal((await S.till.refund(sale.orderId, 2000, "Different amount", key)).json.code, "REFUND_IDEMPOTENCY_KEY_REUSED");
+  assert.equal((await S.till.drawer()).currentBalanceCents, drawerBefore - 1000);
+
+  const racing = await Promise.all(Array.from({ length: 4 }, () => S.till.refund(sale.orderId, 4000)));
+  assert.equal(racing.filter((r) => r.status === 201).length, 2, racing.map((r) => `${r.status} ${r.json.code}`).join(", "));
+  assert.ok(racing.every((r) => r.status === 201 || r.status === 409));
+  const rest = await S.till.refund(sale.orderId, 1900);
+  assert.deepEqual([rest.status, rest.json.paymentStatus, rest.json.remainingCents], [201, "REFUNDED", 0]);
+  assert.equal((await S.till.refund(sale.orderId, 1)).status, 409);
+
+  const after = await prisma.restaurantOrderPayment.findUnique({ where: { orderId: sale.orderId }, include: { refunds: true } });
+  assert.deepEqual(
+    [after.totalCents, after.taxCents, after.subtotalCents, after.paidAt.toISOString()],
+    [original.totalCents, original.taxCents, original.subtotalCents, original.paidAt.toISOString()], "the original sale is unchanged");
+  assert.equal(after.refunds.reduce((sum, refund) => sum + refund.amountCents, 0), 10900);
+  assert.equal((await prisma.payment.findUnique({ where: { orderId: sale.orderId } })).status, "REFUNDED");
+  const audits = await prisma.auditLog.findMany({ where: { restaurantId: S.a.restaurant.id, action: "pos.cash.refunded" }, orderBy: { createdAt: "asc" } });
+  assert.equal(audits.length, 4);
+  assert.equal(audits.reduce((sum, row) => sum + row.metadataJson.refundTaxShareCents, 0), 900, "tax shares add up to the tax collected");
+  assert.ok(audits.every((row) => row.actorUserId === S.manager.id && row.metadataJson.reason && row.metadataJson.originalTotalCents === 10900));
+  S.refundTotal = 10900;
+});
+
+test("another restaurant cannot refund or read this sale", async () => {
+  const tillB = await openRegister(S.b, S.managerB, "till-b", 50000);
+  const attempt = await tillB.refund(S.sales[1].orderId, 100);
+  assert.equal(attempt.status, 404);
+  const throughA = await call("POST", `/api/restaurants/${S.a.restaurant.id}/pos/payments/cash/refund`, { token: S.managerB.token, headers: { ...tillB.headers, "idempotency-key": randomBytes(16).toString("hex") }, body: { orderId: S.sales[1].orderId, amountCents: 100, reason: "cross tenant" } });
+  assert.ok([401, 403, 404].includes(throughA.status), `cross-restaurant path returned ${throughA.status}`);
+  assert.equal((await tillB.drawer()).currentBalanceCents, 50000);
+});
+
+test("withdrawing authorization stops sales: the testing rate never lingers", async () => {
+  const listed = process.env.LOOHAR_TEST_TAX_RESTAURANT_IDS;
+  const expectBlocked = async (label) => {
+    const quoted = await S.till.quote([["hundred"]]);
+    assert.equal(quoted.status, 409, `${label}: ${quoted.status}`);
+    assert.equal(quoted.json.code, "POS_TAX_CONFIGURATION_REQUIRED", label);
+  };
+  process.env.LOOHAR_TEST_TAX_ENABLED = "false";
+  await expectBlocked("switched off");
+  process.env.LOOHAR_TEST_TAX_ENABLED = "true";
+  process.env.LOOHAR_TEST_TAX_RESTAURANT_IDS = S.b.restaurant.id;
+  await expectBlocked("removed from the list");
+  process.env.LOOHAR_TEST_TAX_RESTAURANT_IDS = listed;
+  await prisma.restaurant.update({ where: { id: S.a.restaurant.id }, data: { tenantClassification: "STANDARD" } });
+  await expectBlocked("restaurant became a real one");
+  await prisma.restaurant.update({ where: { id: S.a.restaurant.id }, data: { tenantClassification: "INTERNAL_DEVELOPMENT" } });
+  assert.equal((await S.till.quote([["hundred"]])).status, 201);
+});
+
+test("daily reporting agrees with the register", async () => {
+  const report = await call("GET", `/api/restaurants/${S.a.restaurant.id}/reporting/daily`, { token: S.manager.token });
+  assert.equal(report.status, 200, report.json.error);
+  const summary = report.json.report || report.json.summary || report.json;
+  assert.equal(summary.payments.collectedCents, S.salesTotal);
+  assert.equal(summary.refunds.amountCents, S.refundTotal);
+  assert.equal(summary.reconciliation.netCollectedCents, S.salesTotal - S.refundTotal);
+});
+
+test("closing the drawer needs a real count and reports the true difference", async () => {
+  // The cashier joined the same drawer, so the manager's close is not the last one out.
+  const shifts = await prisma.employeeShift.findMany({ where: { restaurantId: S.a.restaurant.id, status: "OPEN" }, orderBy: { openedAt: "asc" } });
+  assert.equal(shifts.length, 2);
+  const cashierShift = shifts.find((shift) => shift.employeeUserId === S.cashier.id);
+  const shared = await S.till.post(`/shifts/${cashierShift.id}/clock-out`, {});
+  assert.equal(shared.status, 200, `leaving a shared drawer needs no count: ${shared.json.code}`);
+  assert.equal(shared.json.shift.discrepancyCents, null);
+
+  const expected = 20000 + S.salesTotal - S.refundTotal;
+  for (const body of [{}, { closingCashCents: null }, { closingCashCents: -1 }, { closingCashCents: "1000" }]) {
+    const refused = await S.till.post(`/shifts/${S.till.shift.id}/clock-out`, body);
+    assert.equal(refused.status, 400, `${JSON.stringify(body)} -> ${refused.status}`);
+  }
+  assert.equal((await S.till.drawer()).status, "OPEN", "a refused close changes nothing");
+
+  const closed = await S.till.post(`/shifts/${S.till.shift.id}/clock-out`, { closingCashCents: expected - 500 });
+  assert.equal(closed.status, 200, closed.json.error);
+  assert.deepEqual([closed.json.shift.expectedCashCents, closed.json.shift.discrepancyCents], [expected, -500]);
+  const session = await prisma.cashDrawerSession.findFirst({ where: { cashDrawerId: S.till.device.cashDrawerId }, orderBy: { openedAt: "desc" } });
+  assert.deepEqual([session.expectedCashCents, session.closingCashCents, session.discrepancyCents], [expected, expected - 500, -500]);
+  assert.equal((await S.till.drawer()).currentBalanceCents, expected - 500);
+});
+
+test("the next drawer session starts clean", async () => {
+  const next = await S.till.post("/shifts/clock-in", { cashDrawerId: S.till.device.cashDrawerId, openingCashCents: 15000 });
+  assert.ok(next.status < 300, next.json.code);
+  const quote = (await S.till.quote([["hundred"]])).json.quote;
+  assert.equal((await S.till.pay(quote.id, 11000)).status, 201);
+  const closed = await S.till.post(`/shifts/${next.json.shift.id}/clock-out`, { closingCashCents: 25900 });
+  assert.deepEqual([closed.json.shift.expectedCashCents, closed.json.shift.discrepancyCents], [25900, 0]);
+});
