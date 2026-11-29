@@ -9514,6 +9514,7 @@ function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, user, re
       setError("Count the drawer and enter the cash total to close this shift.");
       return;
     }
+    let result = "";
     setSaving("shift-close");
     setError("");
     setNotice("");
@@ -9522,13 +9523,16 @@ function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, user, re
         method: "POST",
         body: { closingCashCents: countedCashCents }
       });
-      setNotice(shiftCloseNotice(closed?.shift || closed));
+      // Returned to the shift screen, which keeps it visible. Returned even if the refresh fails,
+      // because the shift is already closed.
+      result = shiftCloseNotice(closed?.shift || closed);
       await refreshPosConfig();
     } catch (posError) {
       setError(posError);
     } finally {
       setSaving("");
     }
+    return result;
   }
 
   async function calculateQuote(lines = cart, options = {}) {
