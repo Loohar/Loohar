@@ -812,6 +812,13 @@ function FieldError({ message, id }) {
   return message ? <p className="field-error" id={id}>{message}</p> : null;
 }
 
+function shiftCloseNotice(shift) {
+  if (!Number.isSafeInteger(shift?.expectedCashCents)) return "POS shift closed.";
+  const difference = shift.discrepancyCents || 0;
+  const result = difference === 0 ? "Drawer balanced." : `Drawer is ${money(Math.abs(difference))} ${difference < 0 ? "short" : "over"}.`;
+  return `POS shift closed. Expected ${money(shift.expectedCashCents)}, counted ${money(shift.closingCashCents)}. ${result}`;
+}
+
 function money(cents = 0) {
   return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format((cents || 0) / 100);
 }
@@ -9501,17 +9508,21 @@ function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, user, re
     }
   }
 
-  async function closeRegisterShift() {
+  async function closeRegisterShift(countedCashCents) {
     if (!activeShift?.id) return;
+    if (!Number.isSafeInteger(countedCashCents) || countedCashCents < 0) {
+      setError("Count the drawer and enter the cash total to close this shift.");
+      return;
+    }
     setSaving("shift-close");
     setError("");
     setNotice("");
     try {
-      await posApi(`/shifts/${activeShift.id}/clock-out`, {
+      const closed = await posApi(`/shifts/${activeShift.id}/clock-out`, {
         method: "POST",
-        body: { closingCashCents: currentCashDrawer?.currentBalanceCents || openingCashCents }
+        body: { closingCashCents: countedCashCents }
       });
-      setNotice("POS shift closed.");
+      setNotice(shiftCloseNotice(closed?.shift || closed));
       await refreshPosConfig();
     } catch (posError) {
       setError(posError);

@@ -42,7 +42,9 @@ export const POS_PERMISSION = {
   MANAGE_SHIFTS: "POS_MANAGE_SHIFTS",
   OPEN_CASH_DRAWER: "POS_OPEN_CASH_DRAWER",
   CLOSE_CASH_DRAWER: "POS_CLOSE_CASH_DRAWER",
-  APPLY_DISCOUNT: "POS_APPLY_DISCOUNT"
+  APPLY_DISCOUNT: "POS_APPLY_DISCOUNT",
+  // Managers and owners have this. A cashier needs it granted on their staff profile.
+  REFUND_CASH: "POS_REFUND_CASH"
 };
 
 const ALL_POS_PERMISSIONS = Object.values(POS_PERMISSION);
@@ -1159,8 +1161,9 @@ function receiptPayload({ order, quote, payment = null }) {
 
 async function nextOrderNumber(tx, restaurantId) {
   for (let attempt = 0; attempt < 5; attempt += 1) {
-    const suffix = `${Date.now().toString(36).toUpperCase()}${attempt || ""}`;
-    const orderNumber = `POS-${suffix}`;
+    // The clock alone is not unique: two sales saved in the same millisecond cannot see each other's
+    // uncommitted number, and one of them would fail.
+    const orderNumber = `POS-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
     const existing = await tx.order.findFirst({ where: { restaurantId, orderNumber }, select: { id: true } });
     if (!existing) return orderNumber;
   }
@@ -2799,6 +2802,22 @@ export async function exitKioskMode({ restaurantId, user, deviceId, pin }) {
   return updated;
 }
 
+// What should physically be in the drawer for one session: the opening float plus every cash movement
+// recorded against it. A sale that belongs to a shift closed before this session opened (an offline
+// sale synchronized late) was already inside an earlier count, so it is left out.
+export async function expectedDrawerCashCents(client, { restaurantId, session }) {
+  const movements = await client.cashLedgerEntry.aggregate({
+    where: {
+      restaurantId,
+      cashDrawerId: session.cashDrawerId,
+      createdAt: { gte: session.openedAt },
+      OR: [{ shiftId: null }, { shift: { OR: [{ closedAt: null }, { closedAt: { gte: session.openedAt } }] } }]
+    },
+    _sum: { amountCents: true }
+  });
+  return session.openingCashCents + (movements._sum.amountCents || 0);
+}
+
 export async function openShift({ restaurantId, user, body, deviceId = null }) {
   await assertPosFeature(restaurantId, "POST");
   await assertPosPermission(user, restaurantId, POS_PERMISSION.MANAGE_SHIFTS);
@@ -2866,7 +2885,15 @@ export async function closeShift({ restaurantId, user, shiftId, body }) {
   const shift = await prisma.employeeShift.findFirst({ where: { id: shiftId, restaurantId } });
   if (!shift) throw httpError("POS shift not found.", 404);
   if (shift.employeeUserId !== user.id) await assertPosPermission(user, restaurantId, POS_PERMISSION.MANAGE_SHIFTS);
-  const closingCashCents = cents(body?.closingCashCents);
+  // The closing figure is a physical count. It is never defaulted or derived from the system balance,
+  // because a count that copies the expected amount can never show a shortage.
+  const submittedCount = body?.closingCashCents;
+  const hasCount = Number.isSafeInteger(submittedCount) && submittedCount >= 0;
+  if (!hasCount && submittedCount !== undefined && submittedCount !== null) {
+    throw httpError("Enter the counted cash as a whole number of cents.", 400, { code: "POS_CLOSING_COUNT_INVALID" });
+  }
+  const closingCashCents = hasCount ? submittedCount : null;
+  let drawerReconciliation = null;
   const updated = await prisma.$transaction(async (tx) => {
     if (shift.cashDrawerId) await tx.$queryRaw`SELECT id FROM "CashDrawer" WHERE id = ${shift.cashDrawerId} FOR UPDATE`;
     const heldSession = shift.cashDrawerId
@@ -2876,6 +2903,14 @@ export async function closeShift({ restaurantId, user, shiftId, body }) {
       ? await tx.employeeShift.findFirst({ where: { cashDrawerId: shift.cashDrawerId, status: "OPEN", NOT: { id: shift.id } }, orderBy: { openedAt: "asc" } })
       : null;
     const closesDrawer = Boolean(heldSession && !otherOpenShift);
+    if (closesDrawer && closingCashCents === null) {
+      throw httpError("Count the drawer and enter the cash total to close this shift.", 400, { code: "POS_CLOSING_COUNT_REQUIRED" });
+    }
+    const expectedCashCents = closesDrawer ? await expectedDrawerCashCents(tx, { restaurantId, session: heldSession }) : null;
+    const discrepancyCents = closesDrawer ? closingCashCents - expectedCashCents : null;
+    if (closesDrawer) {
+      drawerReconciliation = { openingCashCents: heldSession.openingCashCents, expectedCashCents, countedCashCents: closingCashCents, discrepancyCents };
+    }
     // Only an OPEN shift can be closed; a stale clock-out must not touch a drawer in use.
     const closing = await tx.employeeShift.updateMany({
       where: { id: shift.id, status: "OPEN" },
@@ -2883,7 +2918,8 @@ export async function closeShift({ restaurantId, user, shiftId, body }) {
         status: "CLOSED",
         closedAt: new Date(),
         closingCashCents,
-        discrepancyCents: closesDrawer ? closingCashCents - heldSession.openingCashCents : null,
+        expectedCashCents,
+        discrepancyCents,
         notes: body?.notes ? String(body.notes).slice(0, 500) : null
       }
     });
@@ -2895,7 +2931,7 @@ export async function closeShift({ restaurantId, user, shiftId, body }) {
       });
       await tx.cashDrawerSession.update({
         where: { id: heldSession.id },
-        data: { closedAt: new Date(), closingCashCents, closedByUserId: user.id }
+        data: { closedAt: new Date(), closingCashCents, expectedCashCents, discrepancyCents, closedByUserId: user.id }
       });
     } else if (heldSession && otherOpenShift) {
       // Hand the open drawer session to a shift still using the drawer.
@@ -2909,7 +2945,7 @@ export async function closeShift({ restaurantId, user, shiftId, body }) {
     action: "pos.shift.closed",
     entityType: "EmployeeShift",
     entityId: shift.id,
-    metadata: { cashDrawerId: shift.cashDrawerId }
+    metadata: { cashDrawerId: shift.cashDrawerId, countedCashCents: closingCashCents, drawerReconciliation }
   });
   return updated;
 }
