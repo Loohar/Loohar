@@ -248,6 +248,8 @@
     "test:financial-separation": "node scripts/financial-separation-test.mjs financial-separation",
     "auth:audit": "npm --workspace apps/api run auth:audit",
     "auth:verify-login": "npm --workspace apps/api run auth:verify-login",
+    "auth:recover-super-admin": "npm --workspace apps/api run auth:recover-super-admin",
+    "test:super-admin-recovery-db": "node --test scripts/super-admin-recovery-db-test.mjs",
     "bootstrap:admin": "npm --workspace apps/api run bootstrap:admin",
     "auth:repair-owner": "npm --workspace apps/api run auth:repair-owner",
     "bootstrap:dev-owner": "npm --workspace apps/api run bootstrap:dev-owner --",

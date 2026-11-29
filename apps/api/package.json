@@ -21,6 +21,7 @@
     "seed:development-pos-menu": "node prisma/seed-development-pos-menu.js",
     "auth:audit": "node prisma/auth-audit.js",
     "auth:verify-login": "node prisma/auth-verify-login.js",
+    "auth:recover-super-admin": "node prisma/recover-super-admin.js",
     "bootstrap:admin": "node prisma/bootstrap-admin.js",
     "bootstrap:dev-owner": "node prisma/bootstrap-dev-owner.js",
     "auth:repair-owner": "node prisma/repair-owner.js",
