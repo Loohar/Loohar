@@ -75,6 +75,12 @@ assertCheck(sanitizer.includes('"mfaPendingSecret"') && sanitizer.includes('"cod
 assertCheck(posSession.includes("payload.authSessionId !== req.user?.sessionId"), "POS register sessions end when the signed-in session ends");
 assertCheck(tokens.includes('algorithms: ["HS256"]') && !tokens.includes('process.env.NODE_ENV === "production") {\n    throw new Error(`${name} must be set in production`)'), "JWT verification pins HS256 and default secrets are refused outside development/test");
 
+// The reset page must handle the two-step challenge before it asks for the signed-in account.
+const webApp = readFileSync(new URL("../apps/web/src/App.jsx", import.meta.url), "utf8");
+const resetPage = webApp.slice(webApp.indexOf("function ResetPasswordPage("), webApp.indexOf("function AdminCreateBusinessPage("));
+const challengeAt = resetPage.indexOf("payload.mfaRequired");
+assertCheck(challengeAt > 0 && challengeAt < resetPage.indexOf("/api/auth/me"), "Password reset page handles the two-step challenge before loading the account");
+
 if (failures.length) {
   console.error(`\n${failures.length} MFA/auth check(s) failed.`);
   process.exit(1);

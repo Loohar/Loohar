@@ -7403,6 +7403,7 @@ function ResetPasswordPage({ apiOnline, token: resetToken, onLogin }) {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [signInRequired, setSignInRequired] = useState(false);
   const issues = passwordIssues(newPassword);
 
   async function submit(event) {
@@ -7420,6 +7421,13 @@ function ResetPasswordPage({ apiOnline, token: resetToken, onLogin }) {
         authRetry: false,
         clearOnUnauthorized: false
       });
+      // A reset proves access to the email only. Accounts with two-step sign-in get a challenge instead
+      // of a session, so they finish on the sign-in page, which asks for the code.
+      if (payload.mfaRequired) {
+        clearSession();
+        setSignInRequired(true);
+        return;
+      }
       const current = await api("/api/auth/me", { token: payload.accessToken, authRetry: false, clearOnUnauthorized: false });
       const memberships = current.memberships || payload.memberships || [];
       const nextSession = { ...payload, memberships, user: normalizeSessionUser(current.user || payload.user, memberships) };
@@ -7430,6 +7438,20 @@ function ResetPasswordPage({ apiOnline, token: resetToken, onLogin }) {
     } finally {
       setLoading(false);
     }
+  }
+
+  if (signInRequired) {
+    return (
+      <PublicLayout compactNav className="public-auth-page">
+        <div className="public-container public-auth-single">
+          <div className="panel grid gap-4">
+            <h1 className="public-auth-title">Password changed</h1>
+            <div className="success-box" role="status">Your new password is saved. This account uses two-step sign-in, so sign in with the new password and your authenticator code.</div>
+            <a className="button-primary justify-center" href="/login">Sign in with new password</a>
+          </div>
+        </div>
+      </PublicLayout>
+    );
   }
 
   return (
