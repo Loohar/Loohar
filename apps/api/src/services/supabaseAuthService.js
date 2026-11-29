@@ -1,3 +1,4 @@
+import { supabaseKeyHeaders } from "./supabaseKeyHeaders.js";
 function supabaseAuthConfig() {
   const supabaseUrl = (process.env.SUPABASE_URL || "").replace(/\/+$/, "");
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -10,8 +11,7 @@ async function supabaseAuthRequest(config, path, options = {}) {
   const response = await fetch(`${config.supabaseUrl}/auth/v1${path}`, {
     ...options,
     headers: {
-      apikey: config.serviceRoleKey,
-      Authorization: `Bearer ${config.serviceRoleKey}`,
+      ...supabaseKeyHeaders(config.serviceRoleKey),
       "Content-Type": "application/json",
       ...(options.headers || {})
     }

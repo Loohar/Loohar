@@ -1,4 +1,5 @@
 import { isSafeSvgUpload } from "./svgSafety.js";
+import { isPublishableSupabaseKey, supabaseKeyHeaders } from "./supabaseKeyHeaders.js";
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 
 const MIME_EXTENSIONS = new Map([
@@ -89,7 +90,21 @@ function supabaseStorageConfig() {
   if (!supabaseUrl || !serviceRoleKey || !bucket) {
     throw apiError("Supabase Storage is not configured. Set SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, and SUPABASE_STORAGE_BUCKET.", 503);
   }
+  if (isPublishableSupabaseKey(serviceRoleKey)) {
+    console.error("Image storage is configured with a publishable key. A server secret key is required.");
+    throw apiError(STORAGE_KEY_MESSAGE, 503);
+  }
   return { supabaseUrl, serviceRoleKey, bucket };
+}
+
+const STORAGE_KEY_MESSAGE = "Image uploads are unavailable because the server's storage key was not accepted. Please contact Loohar support.";
+
+// Storage reports a refused key as HTTP 400 with the real status inside the body. The provider's
+// text is logged for the operator and not shown to the restaurant.
+function assertStorageKeyAccepted(status, detail) {
+  if (status !== 401 && status !== 403 && !/invalid compact jws|signature verification failed|invalid api key|required property 'authorization'/i.test(detail || "")) return;
+  console.error("Image storage refused the server key.", { status, detail: String(detail || "").slice(0, 300) });
+  throw apiError(STORAGE_KEY_MESSAGE, 503);
 }
 
 function encodeStoragePath(path) {
@@ -118,7 +133,7 @@ function storageFolderFor({ kind, menuItemId }) {
 
 async function ensureSupabaseBucket({ supabaseUrl, serviceRoleKey, bucket }) {
   const bucketUrl = `${supabaseUrl}/storage/v1/bucket/${encodeURIComponent(bucket)}`;
-  const headers = { Authorization: `Bearer ${serviceRoleKey}`, apikey: serviceRoleKey };
+  const headers = supabaseKeyHeaders(serviceRoleKey);
   const existing = await fetch(bucketUrl, { headers });
   if (existing.ok) {
     const bucketInfo = await existing.json().catch(() => ({}));
@@ -140,6 +155,7 @@ async function ensureSupabaseBucket({ supabaseUrl, serviceRoleKey, bucket }) {
     return;
   }
   const existingDetail = await existing.text().catch(() => "");
+  assertStorageKeyAccepted(existing.status, existingDetail);
   const bucketMissing = existing.status === 404 || /bucket not found/i.test(existingDetail);
   if (!bucketMissing) {
     const detail = existingDetail;
@@ -182,8 +198,7 @@ export async function uploadImageToSupabaseStorage({ restaurantId, kind, fileNam
   const response = await fetch(uploadUrl, {
     method: "POST",
     headers: {
-      Authorization: `Bearer ${serviceRoleKey}`,
-      apikey: serviceRoleKey,
+      ...supabaseKeyHeaders(serviceRoleKey),
       "Content-Type": parsed.mimeType,
       "Cache-Control": "public, max-age=31536000",
       "x-upsert": "false"
@@ -193,6 +208,7 @@ export async function uploadImageToSupabaseStorage({ restaurantId, kind, fileNam
 
   if (!response.ok) {
     const detail = await response.text();
+    assertStorageKeyAccepted(response.status, detail);
     throw apiError(`Supabase Storage upload failed: ${detail || response.statusText}`, response.status >= 400 && response.status < 500 ? response.status : 502);
   }
 
@@ -245,8 +261,7 @@ export async function deleteImageFromSupabaseStorage({ publicUrl, restaurantId }
   const response = await fetch(`${supabaseUrl}/storage/v1/object/${encodeURIComponent(bucket)}`, {
     method: "DELETE",
     headers: {
-      Authorization: `Bearer ${serviceRoleKey}`,
-      apikey: serviceRoleKey,
+      ...supabaseKeyHeaders(serviceRoleKey),
       "Content-Type": "application/json"
     },
     body: JSON.stringify({ prefixes: [key] })
