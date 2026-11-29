@@ -1,6 +1,7 @@
 // Drives a brand new restaurant through the real pilot workflow against the STAGING API: signup,
 // MFA enrolment and challenge, tax configuration, menu, POS device and drawer, cashier PIN, shift,
-// a cash sale with a tip, the kitchen ticket, the receipt and the day's reconciliation.
+// a cash sale with a tip, the kitchen ticket and the day's reconciliation, then refused and repeated
+// payments, cash refunds, separation from a second restaurant and a counted drawer close.
 //
 //   node scripts/certify-pilot-staging.mjs [--api https://loohar-api-staging.onrender.com]
 //
@@ -85,17 +86,18 @@ async function main() {
   // 1. A restaurant signs itself up through the public flow.
   const email = `pilot-${run}@example.test`;
   const slug = `pilot-cert-${run}`;
+  const signupBody = {
+    firstName: "Pilot", lastName: "Certifier", email, phone: "3035550142",
+    password, confirmPassword: password, termsAccepted: true, privacyAccepted: true,
+    businessName: `Pilot Cert ${run}`, publicBusinessName: `Pilot Cert ${run}`, businessType: "RESTAURANT",
+    cuisine: "American", businessEmail: `biz-${run}@example.test`, businessPhone: "3035550143",
+    address: "1701 Wynkoop St", city: "Denver", state: "CO", zip: "80202", country: "US",
+    timezone: "America/Denver", preferredSlug: slug, planCode: "STARTER", billingInterval: "MONTHLY"
+  };
   const signup = await call("/api/registration/start", {
     method: "POST",
     token: "",
-    body: {
-      firstName: "Pilot", lastName: "Certifier", email, phone: "3035550142",
-      password, confirmPassword: password, termsAccepted: true, privacyAccepted: true,
-      businessName: `Pilot Cert ${run}`, publicBusinessName: `Pilot Cert ${run}`, businessType: "RESTAURANT",
-      cuisine: "American", businessEmail: `biz-${run}@example.test`, businessPhone: "3035550143",
-      address: "1701 Wynkoop St", city: "Denver", state: "CO", zip: "80202", country: "US",
-      timezone: "America/Denver", preferredSlug: slug, planCode: "STARTER", billingInterval: "MONTHLY"
-    }
+    body: signupBody
   });
   assert.equal(signup.status, 201, `signup failed: ${JSON.stringify(signup.payload).slice(0, 300)}`);
   const registrationId = signup.payload.registration.id;
@@ -258,10 +260,12 @@ async function main() {
     method: "POST",
     posToken: posSessionToken,
     headers: { "x-loohar-device-id": registered.id },
-    body: { locationId, openingFloatCents: 10000, deviceId: registered.id }
+    body: { cashDrawerId: registered.cashDrawerId, openingCashCents: 10000, deviceId: registered.id }
   });
   assert.ok([200, 201].includes(shift.status), `clock-in failed: ${JSON.stringify(shift.payload).slice(0, 300)}`);
-  record("Shift opened with a float", `100.00 opening float`);
+  const shiftId = shift.payload.shift?.id;
+  assert.ok(shiftId, "the shift has an id");
+  record("Shift opened with a float", "10000 cents requested");
 
   // 9. Price a sale on the server, place it, and take cash with a tip.
   const quote = await call(`/api/restaurants/${restaurantId}/pos/quotes`, {
@@ -317,6 +321,98 @@ async function main() {
   assert.equal(collected, priced.totalCents, `the day must report exactly what was collected: expected ${priced.totalCents}, got ${collected}`);
   assert.equal(summary.payments.refundedCents ?? 0, 0, "nothing was refunded in this certification");
   record("Day reconciles with the sale", `collected ${collected}, refunded ${summary.payments.refundedCents ?? 0}`);
+
+  // 12. Cash controls. The register headers are the same for every call from here.
+  const posPath = `/api/restaurants/${restaurantId}/pos`;
+  const till = (path, body, headers = {}) => call(`${posPath}${path}`, { method: "POST", posToken: posSessionToken, headers: { "x-loohar-device-id": registered.id, ...headers }, body });
+  const priceOne = async () => {
+    const response = await till("/quotes", { lineItems: [{ menuItemId, quantity: 1 }], orderType: "WALK_IN" });
+    assert.equal(response.status, 201, `quote failed: ${JSON.stringify(response.payload).slice(0, 300)}`);
+    return response.payload.quote;
+  };
+  const reply = (response) => `${response.status} ${response.payload.code || ""}`.trim();
+
+  const refusedSale = await priceOne();
+  for (const amountCents of [refusedSale.totalCents - 1, -100, refusedSale.totalCents + 0.5]) {
+    const refused = await till("/payments/cash", { quoteId: refusedSale.id, amountCents });
+    assert.equal(refused.status, 400, `tender ${amountCents} must be refused, got ${reply(refused)}`);
+  }
+  record("Insufficient, negative and fractional cash refused");
+
+  const tapped = await priceOne();
+  const burst = await Promise.all(Array.from({ length: 5 }, () => till("/payments/cash", { quoteId: tapped.id, amountCents: tapped.totalCents })));
+  const accepted = burst.filter((response) => response.status < 300);
+  assert.ok(accepted.length >= 1 && burst.every((response) => response.status < 500), burst.map(reply).join(", "));
+  assert.equal(new Set(accepted.map((response) => response.payload.order.id)).size, 1, "one sale only");
+  record("Five simultaneous taps charged one sale", burst.map((response) => response.status).join(" "));
+
+  const separate = [];
+  for (let index = 0; index < 4; index += 1) separate.push(await priceOne());
+  const together = await Promise.all(separate.map((entry) => till("/payments/cash", { quoteId: entry.id, amountCents: entry.totalCents })));
+  assert.ok(together.every((response) => response.status === 201), together.map(reply).join(", "));
+  record("Four separate sales paid at the same moment all succeeded");
+
+  const salesCents = priced.totalCents + tapped.totalCents + separate.reduce((sum, entry) => sum + entry.totalCents, 0);
+
+  const refund = (amountCents, key, reason = "Certification refund") => till("/payments/cash/refund", { orderId: placedOrder.id, amountCents, reason }, { "idempotency-key": key });
+  const newKey = () => crypto.randomBytes(16).toString("hex");
+  assert.equal((await refund(500, newKey(), " ")).status, 400, "a reason is required");
+  assert.equal((await refund(priced.totalCents + 1, newKey())).status, 409, "a refund cannot exceed the sale");
+  const refundKey = newKey();
+  const partial = await refund(500, refundKey);
+  assert.equal(partial.status, 201, `refund failed: ${reply(partial)}`);
+  const replayed = await refund(500, refundKey);
+  assert.equal(replayed.status, 200, `a repeated request must not refund twice: ${reply(replayed)}`);
+  assert.equal(replayed.payload.refund.id, partial.payload.refund.id);
+  const remaining = priced.totalCents - 500;
+  const competing = await Promise.all([refund(remaining, newKey()), refund(remaining, newKey())]);
+  assert.deepEqual(competing.map((response) => response.status).sort(), [201, 409], competing.map(reply).join(", "));
+  record("Cash refunds: reason and limit enforced, repeat ignored, only one of two competing refunds paid", `${priced.totalCents} refunded in full`);
+
+  const after = await call(`/api/restaurants/${restaurantId}/reporting/daily`);
+  const totals = after.payload.summary || after.payload.report || after.payload;
+  assert.deepEqual([totals.payments.collectedCents, totals.refunds.amountCents, totals.reconciliation.netCollectedCents], [salesCents, priced.totalCents, salesCents - priced.totalCents]);
+  record("Day reconciles after refunds", `collected ${salesCents}, refunded ${priced.totalCents}`);
+
+  // 13. A second restaurant must not reach the first one's sales.
+  const otherEmail = `pilot-other-${run}@example.test`;
+  const otherSignup = await call("/api/registration/start", { method: "POST", token: "", body: { ...signupBody, email: otherEmail, businessName: `Pilot Other ${run}`, publicBusinessName: `Pilot Other ${run}`, businessEmail: `biz-other-${run}@example.test`, preferredSlug: `pilot-other-${run}` } });
+  assert.equal(otherSignup.status, 201, `second signup failed: ${reply(otherSignup)}`);
+  const otherTenant = await call("/api/registration/intro-trial", { method: "POST", token: "", body: { registrationId: otherSignup.payload.registration.id, planCode: "STARTER", billingInterval: "MONTHLY" } });
+  assert.equal(otherTenant.status, 201, `second provisioning failed: ${reply(otherTenant)}`);
+  const otherLogin = await call("/api/auth/login", { method: "POST", token: "", body: { email: otherEmail, password } });
+  const otherToken = otherLogin.payload.accessToken || otherLogin.payload.token;
+  const otherStart = await call("/api/auth/mfa/enroll/start", { method: "POST", token: otherToken, body: {} });
+  const otherDone = await call("/api/auth/mfa/enroll/confirm", { method: "POST", token: otherToken, body: { code: totpFor(otherStart.payload.enrollment.secret), currentPassword: password } });
+  assert.equal(otherDone.status, 200, `second two-step enrolment failed: ${reply(otherDone)}`);
+  const outsider = otherDone.payload.accessToken || otherDone.payload.token || otherToken;
+  const reaches = [];
+  for (const path of [`/api/restaurants/${restaurantId}/reporting/daily`, `/api/restaurants/${restaurantId}/pos/devices`, `/api/restaurants/${restaurantId}/menu/categories`, `/api/restaurants/${restaurantId}/orders/${placedOrder.id}/receipt`, `/api/restaurants/${restaurantId}/tax-profiles`, `/api/kitchen/${slug}/orders`]) {
+    const attempt = await call(path, { token: outsider });
+    reaches.push(attempt.status);
+    assert.ok([401, 403, 404].includes(attempt.status), `another restaurant reached ${path}: ${attempt.status}`);
+    assert.ok(!JSON.stringify(attempt.payload).includes(placedOrder.id), `${path} leaked the order`);
+  }
+  record("Another restaurant is refused this restaurant's data", reaches.join(" "));
+
+  // The kitchen list without a slug ignores any restaurant id and answers for the caller's own.
+  const ownList = await call(`/api/kitchen/orders?restaurantId=${restaurantId}`, { token: outsider });
+  assert.equal(ownList.status, 200, reply(ownList));
+  assert.deepEqual(ownList.payload.orders, [], "a new restaurant must see no kitchen orders, whatever id it asks for");
+  record("Kitchen list stays empty when another restaurant's id is requested");
+
+  const testTax = await call(`/api/restaurants/${restaurantId}/locations/${locationId}/tax-profile/temporary-test`, { method: "POST", body: {} });
+  assert.equal(testTax.status, 403, `an owner must not create the testing tax: ${reply(testTax)}`);
+  record("Restaurant owner cannot switch on the testing tax");
+
+  // 14. Closing the drawer needs a counted amount and reports the real difference.
+  const expectedDrawer = 10000 + salesCents - priced.totalCents;
+  const uncounted = await till(`/shifts/${shiftId}/clock-out`, {});
+  assert.equal(uncounted.status, 400, `closing without a count must be refused: ${reply(uncounted)}`);
+  const closed = await till(`/shifts/${shiftId}/clock-out`, { closingCashCents: expectedDrawer - 500 });
+  assert.equal(closed.status, 200, `close failed: ${JSON.stringify(closed.payload).slice(0, 300)}`);
+  assert.deepEqual([closed.payload.shift.expectedCashCents, closed.payload.shift.discrepancyCents], [expectedDrawer, -500]);
+  record("Drawer close needs a count and shows the true shortage", `expected ${expectedDrawer}, counted ${expectedDrawer - 500}, difference -500`);
 
   return { restaurantId, locationId, slug, email, taxRateBps, orderId: placedOrder.id, total: priced.totalCents, collected };
 }
