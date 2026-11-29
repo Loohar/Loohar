@@ -1,4 +1,11 @@
 import crypto from "crypto";
+import {
+  TEMPORARY_TEST_TAX_LIFETIME_MS,
+  TEMPORARY_TEST_TAX_PROVIDER,
+  TEMPORARY_TEST_TAX_SOURCE,
+  temporaryTestTaxAllowedForRestaurantId,
+  temporaryTestTaxRateBps
+} from "./temporaryTestTax.js";
 
 export const TAX_PROFILE_STATUS = Object.freeze({
   UNCONFIGURED: "UNCONFIGURED",
@@ -961,8 +968,56 @@ export class ManualVerifiedTaxProvider extends TaxProvider {
   }
 }
 
+// A flat rate for authorized test restaurants only. See temporaryTestTax.js for who may use it.
+export class TemporaryTestTaxProvider extends TaxProvider {
+  constructor({ env = process.env } = {}) {
+    super({ id: TEMPORARY_TEST_TAX_PROVIDER, label: "Temporary testing tax (not for real sales)" });
+    this.env = env;
+  }
+
+  async getTaxConfiguration({ restaurantId, locationId, address, effectiveAt = new Date(), requestedBy }) {
+    if (!temporaryTestTaxAllowedForRestaurantId(restaurantId, this.env)) {
+      throw new TaxServiceError("The temporary testing tax is not authorized for this restaurant.", { status: 403, code: "TAX_TEST_PROVIDER_NOT_ALLOWED" });
+    }
+    const taxRateBps = temporaryTestTaxRateBps(this.env);
+    if (taxRateBps === null) {
+      throw new TaxServiceError("LOOHAR_TEST_TAX_RATE_BPS must be a whole number from 0 to 2000.", { status: 503, code: "TAX_PROVIDER_NOT_CONFIGURED" });
+    }
+    const validation = validateBusinessAddress(address);
+    if (!validation.valid) {
+      throw new TaxServiceError("A complete physical business address is required.", { code: "TAX_ADDRESS_REQUIRED", details: { missing: validation.missing } });
+    }
+    const issuedAt = new Date(effectiveAt);
+    const configuration = {
+      provider: TEMPORARY_TEST_TAX_PROVIDER,
+      source: TEMPORARY_TEST_TAX_SOURCE,
+      taxRateBps,
+      taxInclusive: false,
+      countryCode: validation.address.country,
+      stateCode: validation.address.stateProvince,
+      county: "",
+      municipality: "",
+      jurisdictionCode: "TEST-ONLY",
+      jurisdictionMetadata: { testOnly: true },
+      specialDistricts: [],
+      taxComponents: [],
+      exemption: {},
+      sourceMetadata: { testOnly: true, notice: "Not a jurisdiction rate", requestedBy: text(requestedBy, 160) },
+      effectiveAt: issuedAt,
+      expiresAt: new Date(issuedAt.getTime() + TEMPORARY_TEST_TAX_LIFETIME_MS),
+      verifiedAt: issuedAt,
+      nextVerificationAt: null
+    };
+    return {
+      ...configuration,
+      configurationVersion: taxConfigurationVersion({ restaurantId, locationId, normalizedAddress: validation.address.normalizedAddress, ...configuration })
+    };
+  }
+}
+
 export function taxProviderFor(providerId, env = process.env, options = {}) {
   const id = upper(providerId, 80);
+  if (id === TEMPORARY_TEST_TAX_PROVIDER) return new TemporaryTestTaxProvider({ env });
   if (id === "MANUAL_VERIFIED" || id === "LOOHAR_MANUAL_VERIFIED") return new ManualVerifiedTaxProvider();
   if (id === "COLORADO" || id === COLORADO_PROVIDER_ID || id === LEGACY_COLORADO_PROVIDER_ID) {
     const apiKey = env.COLORADO_TTR_API_KEY;
@@ -1006,6 +1061,7 @@ export function taxCategoryActivationError(profile) {
 
 export function isActiveTaxProfile(profile, asOf = new Date()) {
   if (!profile || profile.status !== TAX_PROFILE_STATUS.ACTIVE || profile.enabled !== true) return false;
+  if (profile.provider === TEMPORARY_TEST_TAX_PROVIDER && !temporaryTestTaxAllowedForRestaurantId(profile.restaurantId)) return false;
   const now = new Date(asOf);
   if (profile.effectiveAt > now || profile.verifiedAt > now) return false;
   if (profile.expiresAt && profile.expiresAt <= now) return false;
