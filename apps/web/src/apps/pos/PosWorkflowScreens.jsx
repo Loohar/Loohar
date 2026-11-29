@@ -641,16 +641,30 @@ export function PosOrdersScreen({ title, eyebrow, orders, emptyText, onBack, onR
 }
 
 export function ShiftManagementScreen({ shift, drawer, openingCashCents, setOpeningCashCents, saving, onOpen, onClose, onBack }) {
-  // Left blank on purpose: the cashier types what they counted.
-  const [countedCash, setCountedCash] = useState("");
+  // Blank for every shift on purpose: the cashier types what they counted. The screen stays mounted
+  // between shifts, so the entry is tied to the shift it was typed for.
+  const [entry, setEntry] = useState({ shiftId: null, value: "" });
+  const countedCash = entry.shiftId === shift?.id ? entry.value : "";
+  // The result stays until the cashier leaves this screen or opens another shift. A shortage must not
+  // disappear with a passing message.
+  const [closeResult, setCloseResult] = useState("");
+  const closeShift = async () => {
+    setCloseResult("");
+    setCloseResult((await onClose(countedCashCents)) || "");
+  };
+  const openShift = () => {
+    setCloseResult("");
+    onOpen();
+  };
   const countedCashCents = /^\d+(\.\d{0,2})?$/.test(countedCash.trim()) ? Math.round(Number(countedCash) * 100) : null;
   return (
     <section className="pos-workflow-screen">
       <PosScreenHeader eyebrow="Cash control" title="Shift workspace" detail={shift?.status === "OPEN" ? `Opened ${new Date(shift.openedAt).toLocaleString()}` : "No shift is open on this register."} onBack={onBack} />
       <div className="pos-shift-card"><Clock size={30} /><dl><div><dt>Status</dt><dd>{shift?.status || "CLOSED"}</dd></div><div><dt>Drawer</dt><dd>{drawer?.name || "No cash drawer"}</dd></div><div><dt>Current balance</dt><dd>{money(drawer?.currentBalanceCents)}</dd></div></dl></div>
       {!shift ? <label className="pos-cash-input"><span>Opening cash</span><input type="number" min="0" step="0.01" value={(openingCashCents / 100).toFixed(2)} onChange={(event) => setOpeningCashCents(Math.round(Number(event.target.value || 0) * 100))} /></label> : null}
-      {shift ? <label className="pos-cash-input"><span>Counted cash in drawer</span><input type="number" inputMode="decimal" min="0" step="0.01" placeholder="Count the drawer, then enter the total" value={countedCash} onChange={(event) => setCountedCash(event.target.value)} /></label> : null}
-      <div className="pos-workflow-actions">{shift ? <button className="button-danger" type="button" onClick={() => onClose(countedCashCents)} disabled={saving || countedCashCents === null}>Close shift</button> : <button className="button-primary" type="button" onClick={onOpen} disabled={saving}>Open shift</button>}</div>
+      {shift ? <label className="pos-cash-input"><span>Counted cash in drawer</span><input type="number" inputMode="decimal" min="0" step="0.01" placeholder="Count the drawer, then enter the total" value={countedCash} onChange={(event) => setEntry({ shiftId: shift.id, value: event.target.value })} /></label> : null}
+      {!shift && closeResult ? <div className="success-box" role="status">{closeResult}</div> : null}
+      <div className="pos-workflow-actions">{shift ? <button className="button-danger" type="button" onClick={closeShift} disabled={saving || countedCashCents === null}>Close shift</button> : <button className="button-primary" type="button" onClick={openShift} disabled={saving}>Open shift</button>}</div>
     </section>
   );
 }
