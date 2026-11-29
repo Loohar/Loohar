@@ -39,6 +39,7 @@ import {
   updatePosDevice,
   withPosOfflineMenuProofs
 } from "../services/posService.js";
+import { refundCashPayment } from "../services/cashRefundService.js";
 
 const router = express.Router();
 
@@ -504,6 +505,24 @@ router.post("/:restaurantId/pos/payments/cash", requirePosSession, async (req, r
       ].join(", "));
     }
     res.status(201).json(result);
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post("/:restaurantId/pos/payments/cash/refund", requirePosSession, async (req, res, next) => {
+  try {
+    const result = await refundCashPayment({
+      restaurantId: req.resolvedRestaurantId,
+      user: req.user,
+      orderId: req.body?.orderId,
+      amountCents: req.body?.amountCents,
+      reason: req.body?.reason,
+      idempotencyKey: req.get("idempotency-key"),
+      sessionDevice: req.posSessionDevice,
+      ...deviceContext(req)
+    });
+    res.status(result.replayed ? 200 : 201).json(result);
   } catch (error) {
     next(error);
   }

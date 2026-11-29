@@ -90,6 +90,8 @@ export async function listRestaurantPayments({ restaurantId, day, locationId, li
       const pendingRefundCents = payment.refunds.filter((refund) => refund.status === "PENDING").reduce((sum, refund) => sum + refund.amountCents, 0);
       // Cash is refunded at the drawer; Loohar can only reverse a card payment it captured.
       const refundableThroughLoohar = payment.provider === "STRIPE_CONNECT" && ["PAID", "PARTIALLY_REFUNDED"].includes(payment.status);
+      // Cash sales are refunded from an open drawer at the register, never through the card processor.
+      const cashRefundable = payment.provider === "MANUAL" && payment.quoteJson?.source === "POS_CASH" && ["PAID", "PARTIALLY_REFUNDED"].includes(payment.status);
       return {
         id: payment.id,
         orderId: payment.orderId,
@@ -111,6 +113,7 @@ export async function listRestaurantPayments({ restaurantId, day, locationId, li
         refundedCents,
         pendingRefundCents,
         refundableCents: refundableThroughLoohar ? Math.max(0, payment.totalCents - refundedCents - pendingRefundCents) : 0,
+        cashRefundableCents: cashRefundable ? Math.max(0, payment.totalCents - refundedCents - pendingRefundCents) : 0,
         paidAt: payment.paidAt,
         createdAt: payment.createdAt,
         failureReason: payment.failureReason,
