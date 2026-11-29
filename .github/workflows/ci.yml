@@ -68,6 +68,9 @@ jobs:
           npx prisma validate
           npx prisma migrate deploy
 
+      - name: Production dependency audit
+        run: npm audit --omit=dev --audit-level=high
+
       - name: Lint
         run: npm run lint
 

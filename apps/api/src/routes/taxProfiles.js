@@ -76,7 +76,7 @@ const manualSchema = z.object({
       jurisdictionCode: z.string().min(1).max(160),
       rateBps: z.number().int().min(0).max(100000)
     })).default([]),
-    exemption: z.record(z.unknown()).optional()
+    exemption: z.record(z.string(), z.unknown()).optional()
   })
 });
 
