@@ -99,11 +99,31 @@ function supabaseStorageConfig() {
 
 const STORAGE_KEY_MESSAGE = "Image uploads are unavailable because the server's storage key was not accepted. Please contact Loohar support.";
 
+// Facts about the configuration that help an operator fix a refused key. None of the key's
+// characters are included.
+export function describeStorageKey(env = process.env) {
+  const setting = ["SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_SERVICE_KEY", "SUPABASE_SECRET_KEY"].find((name) => env[name]) || null;
+  const raw = String((setting && env[setting]) || "");
+  const value = raw.trim();
+  let storageHost = "invalid-url";
+  try { storageHost = new URL(env.SUPABASE_URL).host; } catch { /* reported as invalid */ }
+  return {
+    setting,
+    format: value.startsWith("sb_secret_") ? "secret" : value.startsWith("sb_publishable_") ? "publishable" : value.split(".").length === 3 ? "token" : "unrecognised",
+    length: value.length,
+    hasSurroundingSpace: raw !== value,
+    hasUnexpectedCharacters: !/^[A-Za-z0-9._-]*$/.test(value),
+    looksShortened: value.includes("..."),
+    storageHost
+  };
+}
+
 // Storage reports a refused key as HTTP 400 with the real status inside the body. The provider's
 // text is logged for the operator and not shown to the restaurant.
 function assertStorageKeyAccepted(status, detail) {
   if (status !== 401 && status !== 403 && !/invalid compact jws|signature verification failed|invalid api key|required property 'authorization'/i.test(detail || "")) return;
-  console.error("Image storage refused the server key.", { status, detail: String(detail || "").slice(0, 300) });
+  console.error(`Image storage refused the server key. ${JSON.stringify({ status, ...describeStorageKey() })}`);
+  console.error(`Image storage reply: ${String(detail || "").replace(/\s+/g, " ").slice(0, 300)}`);
   throw apiError(STORAGE_KEY_MESSAGE, 503);
 }
 
