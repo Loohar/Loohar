@@ -68,6 +68,9 @@ jobs:
           npx prisma validate
           npx prisma migrate deploy
 
+      - name: Scan for committed credentials
+        run: npm run scan:secrets
+
       - name: Production dependency audit
         run: npm audit --omit=dev --audit-level=high
 
