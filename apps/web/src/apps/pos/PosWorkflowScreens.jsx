@@ -656,17 +656,19 @@ function CashRefundPanel({ order, onRefund, onClose }) {
   const [amount, setAmount] = useState("");
   const [reason, setReason] = useState("");
   const [handedBack, setHandedBack] = useState(false);
+  const [kind, setKind] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const remaining = cashRefundableCents(order);
-  const cents = /^\d+(\.\d{0,2})?$/.test(amount.trim()) ? Math.round(Number(amount) * 100) : 0;
+  const wholeSaleOpen = remaining === order.restaurantOrderPayment.totalCents;
+  const cents = kind ? remaining : /^\d+(\.\d{0,2})?$/.test(amount.trim()) ? Math.round(Number(amount) * 100) : 0;
   const ready = cents > 0 && cents <= remaining && reason.trim().length >= 3 && handedBack && !busy;
   async function submit(event) {
     event.preventDefault();
     if (!ready) return;
     setBusy(true);
     setError("");
-    const failure = await onRefund(order, cents, reason.trim());
+    const failure = await onRefund(order, cents, reason.trim(), kind || null);
     setBusy(false);
     if (failure) setError(failure);
   }
@@ -676,8 +678,16 @@ function CashRefundPanel({ order, onRefund, onClose }) {
         <strong>Cash refund · {order.orderNumber}</strong>
         <span>Paid {money(order.restaurantOrderPayment.totalCents)}. Up to {money(remaining)} can still be refunded. The original sale is kept.</span>
       </div>
-      <label><span>Refund amount</span><input type="number" inputMode="decimal" min="0.01" step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} aria-label="Refund amount" /></label>
-      <button className="button-muted" type="button" onClick={() => setAmount((remaining / 100).toFixed(2))}>Use full {money(remaining)}</button>
+      <label><span>What is this?</span>
+        <select value={kind} onChange={(event) => setKind(event.target.value)} aria-label="Type of refund">
+          <option value="">Refund (whole or part)</option>
+          {wholeSaleOpen ? <option value="VOID_ENTERED_IN_ERROR">Void: sale rung up in error (returns the whole sale)</option> : null}
+          {wholeSaleOpen ? <option value="DUPLICATE_PAYMENT">Duplicate payment (returns the whole sale)</option> : null}
+        </select>
+      </label>
+      {kind ? <small>The whole sale, {money(remaining)}, is returned and recorded as a correction.</small> : null}
+      <label><span>Refund amount</span><input type="number" inputMode="decimal" min="0.01" step="0.01" value={kind ? (remaining / 100).toFixed(2) : amount} disabled={Boolean(kind)} onChange={(event) => setAmount(event.target.value)} aria-label="Refund amount" /></label>
+      <button className="button-muted" type="button" disabled={Boolean(kind)} onClick={() => setAmount((remaining / 100).toFixed(2))}>Use full {money(remaining)}</button>
       <label><span>Reason</span><input value={reason} maxLength={500} onChange={(event) => setReason(event.target.value)} aria-label="Refund reason" placeholder="e.g. item returned" /></label>
       <label className="checkbox-row"><input type="checkbox" checked={handedBack} onChange={(event) => setHandedBack(event.target.checked)} /><span>I am handing this cash to the customer from the drawer</span></label>
       {cents > remaining ? <small className="pos-cash-disabled-reason">That is more than can still be refunded.</small> : null}
@@ -709,8 +719,8 @@ export function PosOrdersScreen({ title, eyebrow, orders, emptyText, onBack, onR
       setSearchError(failure?.message || "The search failed.");
     }
   }
-  async function refund(order, amountCents, reason) {
-    const result = await onRefund(order, amountCents, reason);
+  async function refund(order, amountCents, reason, kind = null) {
+    const result = await onRefund(order, amountCents, reason, kind);
     if (result.error) return result.error;
     setRefundOrderId("");
     setDone(`${money(amountCents)} refund recorded for ${order.orderNumber}. Hand the customer ${money(amountCents)}.`);

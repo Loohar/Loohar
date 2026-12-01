@@ -558,6 +558,7 @@ model Restaurant {
   orderPayments       RestaurantOrderPayment[]
   paymentEvents       RestaurantPaymentEvent[]
   refunds             RestaurantRefund[]
+  financialCorrections FinancialCorrection[]
   disputes            RestaurantPaymentDispute[]
   payouts             RestaurantPayout[]
   taxConfigurations   TaxConfiguration[]
@@ -1457,6 +1458,28 @@ model RestaurantRefund {
   @@index([restaurantId])
   @@index([orderPaymentId])
   @@index([providerRefundId])
+}
+
+model FinancialCorrection {
+  id                  String     @id @default(cuid())
+  restaurantId        String
+  locationId          String?
+  kind                String
+  orderId             String?
+  orderPaymentId      String?
+  refundId            String?
+  cashDrawerSessionId String?
+  amountCents         Int        @default(0)
+  reason              String
+  createdByUserId     String
+  idempotencyKey      String     @unique
+  metadataJson        Json?
+  createdAt           DateTime   @default(now())
+  restaurant          Restaurant @relation(fields: [restaurantId], references: [id])
+
+  @@index([restaurantId, createdAt])
+  @@index([orderPaymentId])
+  @@index([cashDrawerSessionId])
 }
 
 model RestaurantPaymentDispute {
