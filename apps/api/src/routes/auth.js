@@ -5,7 +5,7 @@ import { z } from "zod";
 import { prisma } from "../config/prisma.js";
 import { authError, requireAuth, requireAuthForAccountSetup } from "../middleware/auth.js";
 import { validate } from "../middleware/validate.js";
-import { recordAudit } from "../services/auditService.js";
+import { recordAudit, signInSource } from "../services/auditService.js";
 import {
   clearMfa,
   confirmMfaEnrollment,
@@ -329,17 +329,17 @@ router.post("/login", loginLimiter, accountLoginLimiter, validate(credentialsSch
     if (!user) {
       await bcrypt.compare(String(req.body.password || ""), DUMMY_PASSWORD_HASH);
       authDiagnostic("auth.login.user_not_found", { email });
-      await recordAudit({ action: "login.failed", entityType: "User", entityId: null, actorUserId: null, restaurantId: null, metadata: { email: maskEmail(email), reason: "user_not_found" } }).catch(() => {});
+      await recordAudit({ action: "login.failed", entityType: "User", entityId: null, actorUserId: null, restaurantId: null, metadata: { source: signInSource(req), email: maskEmail(email), reason: "user_not_found" } }).catch(() => {});
       return authError(res, 401, "AUTH_INVALID_CREDENTIALS", "Invalid email or password");
     }
     if (!user.passwordHash || !(await bcrypt.compare(req.body.password, user.passwordHash))) {
       authDiagnostic(user.passwordHash ? "auth.login.password_mismatch" : "auth.login.missing_password_hash", { email: user.email, userId: user.id });
-      await recordAudit({ action: "login.failed", entityType: "User", entityId: user.id, actorUserId: user.id, restaurantId: user.restaurantId || null, metadata: { email: maskEmail(user.email), reason: user.passwordHash ? "password_mismatch" : "missing_password_hash" } }).catch(() => {});
+      await recordAudit({ action: "login.failed", entityType: "User", entityId: user.id, actorUserId: user.id, restaurantId: user.restaurantId || null, metadata: { source: signInSource(req), email: maskEmail(user.email), reason: user.passwordHash ? "password_mismatch" : "missing_password_hash" } }).catch(() => {});
       return authError(res, 401, "AUTH_INVALID_CREDENTIALS", "Invalid email or password");
     }
     if (isProductionDefaultAdmin(user.email) || !canLoginWithStatus(user.status)) {
       authDiagnostic("auth.login.account_inactive", { email: user.email, userId: user.id, status: user.status });
-      await recordAudit({ action: "login.failed", entityType: "User", entityId: user.id, actorUserId: user.id, restaurantId: user.restaurantId, metadata: { email: maskEmail(user.email), reason: "inactive_status", status: user.status } }).catch(() => {});
+      await recordAudit({ action: "login.failed", entityType: "User", entityId: user.id, actorUserId: user.id, restaurantId: user.restaurantId, metadata: { source: signInSource(req), email: maskEmail(user.email), reason: "inactive_status", status: user.status } }).catch(() => {});
       return authError(res, 403, "AUTH_USER_INACTIVE", "Account is not active");
     }
     if (user.mfaEnabled) {
@@ -631,7 +631,7 @@ router.post("/mfa/verify", mfaLimiter, validate(mfaVerifySchema), async (req, re
     try {
       result = await verifyMfaForUser({ userId: user.id, code: req.body.code, recoveryCode: req.body.recoveryCode });
     } catch (error) {
-      await recordAudit({ action: "mfa.challenge.failed", entityType: "User", entityId: user.id, actorUserId: user.id, restaurantId: user.restaurantId || null, metadata: { reason: error.code } }).catch(() => {});
+      await recordAudit({ action: "mfa.challenge.failed", entityType: "User", entityId: user.id, actorUserId: user.id, restaurantId: user.restaurantId || null, metadata: { source: signInSource(req), reason: error.code } }).catch(() => {});
       throw error;
     }
     const updatedUser = await prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() }, select: authUserSelect() });

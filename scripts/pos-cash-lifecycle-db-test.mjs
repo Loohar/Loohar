@@ -678,3 +678,17 @@ test("an older sale is found by its number for a refund, only with refund permis
   const after = await prisma.restaurantOrderPayment.findUnique({ where: { orderId: stored.id } });
   assert.deepEqual([after.totalCents, after.subtotalCents, after.taxCents], [before.totalCents, before.subtotalCents, before.taxCents], "the original sale is unchanged");
 });
+
+test("a restaurant's audit list never shows the network address of a sign-in attempt", async () => {
+  const wrong = await call("POST", "/api/auth/login", { body: { email: S.server.email, password: "not-the-password-1234" } });
+  assert.equal(wrong.status, 401);
+  const stored = await prisma.auditLog.findFirst({ where: { restaurantId: S.a.restaurant.id, action: "login.failed" }, orderBy: { createdAt: "desc" } });
+  assert.ok(stored.metadataJson.source.ipAddress);
+  const seen = await call("GET", `/api/restaurants/${S.a.restaurant.id}/settings/audit`, { token: S.manager.token });
+  assert.equal(seen.status, 200, seen.json.code || seen.json.error);
+  const shown = seen.json.events.find((event) => event.id === stored.id);
+  assert.ok(shown, "the attempt itself is visible");
+  assert.equal(shown.metadataJson.source, undefined);
+  assert.equal(shown.metadataJson.reason, "password_mismatch");
+});
+

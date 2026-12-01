@@ -309,3 +309,13 @@ test("an impersonation session cannot enroll MFA or change the target's password
   assert.ok([403].includes(enrollStart.status) && enrollStart.body.code === "AUTH_IMPERSONATION_ACCOUNT_SETUP_FORBIDDEN", JSON.stringify(enrollStart));
   assert.equal(password.status, 403);
 });
+
+test("a failed sign-in records where it came from without storing the browser description or password", async () => {
+  const person = await makeUser("source", "CASHIER");
+  assert.equal((await login(person, "not-the-password-1234")).status, 401);
+  const event = await prisma.auditLog.findFirst({ where: { action: "login.failed", entityId: person.id }, orderBy: { createdAt: "desc" } });
+  assert.ok(event.metadataJson.source.ipAddress, "the network address is recorded");
+  assert.match(event.metadataJson.source.userAgentHash, /^[0-9a-f]{32}$/);
+  assert.ok(!JSON.stringify(event.metadataJson).includes("not-the-password"));
+});
+

@@ -8,7 +8,7 @@ import { EMPLOYEE_SEAT_ROLES } from "../../../shared/planEntitlements.js";
 import { requireAuth, requireRole, requireTenantAccess } from "../middleware/auth.js";
 import { assertFeatureForRestaurant, assertUsageLimitForRestaurant, assertUsageWithinEntitlement, featureGuard, loadRestaurantEntitlements } from "../middleware/entitlements.js";
 import { validate } from "../middleware/validate.js";
-import { recordAudit } from "../services/auditService.js";
+import { recordAudit, withoutSignInSource } from "../services/auditService.js";
 import { sendAccountSetupEmail } from "../services/accountAccessService.js";
 import { revokeAllUserSessions } from "../services/authSessionService.js";
 import { notifyDriverAssignment, notifyOrderStatusUpdate } from "../services/notificationService.js";
@@ -959,7 +959,7 @@ async function settingsSectionSnapshot(req, sectionId) {
   }
   if (sectionId === "security-audit") {
     const events = await prisma.auditLog.findMany({ where: { restaurantId }, orderBy: { createdAt: "desc" }, take: 25 });
-    return { events };
+    return { events: withoutSignInSource(events) };
   }
   return {};
 }
@@ -992,7 +992,7 @@ async function searchSettings(req, res, next) {
 async function getSettingsAudit(req, res, next) {
   try {
     const events = await prisma.auditLog.findMany({ where: { restaurantId: restaurantIdFor(req) }, orderBy: { createdAt: "desc" }, take: 50 });
-    res.json({ events });
+    res.json({ events: withoutSignInSource(events) });
   } catch (error) {
     next(error);
   }
