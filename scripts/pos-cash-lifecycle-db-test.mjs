@@ -666,7 +666,7 @@ test("an older sale is found by its number for a refund, only with refund permis
   assert.deepEqual([found.status, found.json.scope, found.json.orders.map((order) => order.id)], [200, "SEARCH", [stored.id]]);
   assert.ok(Array.isArray(found.json.orders[0].restaurantOrderPayment.refunds), "refund history comes with the order");
 
-  const asServer = await openRegister(S.a, S.server, "till-a", 0, till.device);
+  const asServer = (S.serverReg = await openRegister(S.a, S.server, "till-a", 0, till.device));
   assert.equal((await get(asServer)).status, 200, "a server still sees today's orders");
   assert.equal((await get(asServer, `?search=${stored.orderNumber}`)).status, 403, "but cannot search older sales");
 
@@ -692,3 +692,74 @@ test("a restaurant's audit list never shows the network address of a sign-in att
   assert.equal(shown.metadataJson.reason, "password_mismatch");
 });
 
+
+test("a sale entered in error is voided as a linked correction, once, with the cash returned", async () => {
+  // Reuse the manager's register session: PIN changes are rate limited per address.
+  const till = (S.corrTill = S.till);
+  const joined = await till.post("/shifts/clock-in", { cashDrawerId: till.device.cashDrawerId, openingCashCents: 20000 });
+  assert.ok(joined.status < 300, joined.json.code);
+  const quoted = await till.quote([["twentyFive"]]);
+  const sale = await till.pay(quoted.json.quote.id, quoted.json.quote.totalCents);
+  assert.equal(sale.status, 201, sale.json.code);
+  const orderId = sale.json.order.id;
+  const total = quoted.json.quote.totalCents;
+  const original = await prisma.restaurantOrderPayment.findUnique({ where: { orderId } });
+  const drawerBefore = (await till.drawer()).currentBalanceCents;
+  const voidSale = (amount, key, kind = "VOID_ENTERED_IN_ERROR") => till.post("/payments/cash/refund", { orderId, amountCents: amount, reason: "Rung up on the wrong table", correctionKind: kind }, { "idempotency-key": key });
+
+  assert.equal((await voidSale(total, randomBytes(16).toString("hex"), "MADE_UP")).status, 400, "unknown correction type");
+  const partial = await voidSale(total - 1, randomBytes(16).toString("hex"));
+  assert.deepEqual([partial.status, partial.json.code], [409, "POS_CORRECTION_NOT_FULL_SALE"]);
+  const asServer = (S.corrServer = S.serverReg);
+  const denied = await asServer.post("/payments/cash/refund", { orderId, amountCents: total, reason: "Rung up on the wrong table", correctionKind: "VOID_ENTERED_IN_ERROR" }, { "idempotency-key": randomBytes(16).toString("hex") });
+  assert.equal(denied.status, 403, "a server cannot void");
+  assert.equal(await prisma.financialCorrection.count({ where: { orderId } }), 0, "refused attempts leave no record");
+
+  const key = randomBytes(16).toString("hex");
+  const [first, second] = await Promise.all([voidSale(total, key), voidSale(total, key)]);
+  assert.deepEqual([first.status, second.status].sort(), [200, 201], "a double tap voids once");
+  assert.equal(await prisma.financialCorrection.count({ where: { orderId } }), 1);
+  const correction = await prisma.financialCorrection.findFirst({ where: { orderId } });
+  assert.deepEqual([correction.kind, correction.amountCents, correction.createdByUserId], ["VOID_ENTERED_IN_ERROR", total, S.manager.id]);
+  const refund = await prisma.restaurantRefund.findFirst({ where: { orderPaymentId: original.id } });
+  assert.equal(correction.refundId, refund.id, "the correction points at the refund");
+  assert.equal((await till.drawer()).currentBalanceCents, drawerBefore - total, "the cash left the drawer once");
+  const after = await prisma.restaurantOrderPayment.findUnique({ where: { orderId } });
+  assert.deepEqual([after.status, after.totalCents, after.taxCents, after.subtotalCents], ["REFUNDED", original.totalCents, original.taxCents, original.subtotalCents], "the sale itself is untouched");
+  assert.equal((await voidSale(total, randomBytes(16).toString("hex"))).status, 409, "a second void is refused");
+
+  await assert.rejects(prisma.financialCorrection.update({ where: { id: correction.id }, data: { reason: "edited" } }), /cannot be changed or deleted/);
+  await assert.rejects(prisma.financialCorrection.delete({ where: { id: correction.id } }), /cannot be changed or deleted/);
+  S.voided = { orderId, total };
+});
+
+test("notes on a sale and an explanation of a drawer shortage are recorded and listed, never edited", async () => {
+  const till = S.corrTill;
+  const note = (body, key = randomBytes(16).toString("hex")) => till.post("/corrections/note", body, { "idempotency-key": key });
+  const key = randomBytes(16).toString("hex");
+  const first = await note({ kind: "NOTE", orderId: S.voided.orderId, reason: "Guest rang the wrong table; checked with the server" }, key);
+  const replay = await note({ kind: "NOTE", orderId: S.voided.orderId, reason: "Guest rang the wrong table; checked with the server" }, key);
+  assert.deepEqual([first.status, replay.status, replay.json.correction.id === first.json.correction.id], [201, 200, true]);
+  assert.equal((await note({ kind: "NOTE", orderId: S.voided.orderId, reason: "A different note" }, key)).status, 409, "a reused key with other content");
+  assert.equal((await note({ kind: "NOTE", reason: "No order named" })).status, 400);
+  assert.equal((await note({ kind: "NOTE", orderId: "missing", reason: "Nothing here" })).status, 404);
+  assert.equal((await note({ kind: "NOTE", orderId: S.voided.orderId, reason: "ab" })).status, 400, "reason too short");
+
+  const closedSession = await prisma.cashDrawerSession.findFirst({ where: { restaurantId: S.a.restaurant.id, closedAt: { not: null }, discrepancyCents: -500 } });
+  assert.ok(closedSession, "the earlier shortage session exists");
+  const explained = await note({ kind: "DRAWER_DISCREPANCY_EXPLANATION", cashDrawerSessionId: closedSession.id, reason: "Counted twice; recount found the same shortage; owner informed" });
+  assert.equal(explained.status, 201, explained.json.code);
+  const stored = await prisma.cashDrawerSession.findUnique({ where: { id: closedSession.id } });
+  assert.deepEqual([stored.expectedCashCents, stored.closingCashCents, stored.discrepancyCents], [closedSession.expectedCashCents, closedSession.closingCashCents, -500], "the counted figures are not rewritten");
+  const openSession = await prisma.cashDrawerSession.findFirst({ where: { restaurantId: S.a.restaurant.id, closedAt: null } });
+  if (openSession) assert.equal((await note({ kind: "DRAWER_DISCREPANCY_EXPLANATION", cashDrawerSessionId: openSession.id, reason: "Not closed yet" })).status, 409, "an open drawer cannot be explained");
+
+  const listed = await call("GET", `${till.prefix}/corrections?orderId=${S.voided.orderId}`, { token: S.manager.token, headers: till.headers });
+  assert.equal(listed.status, 200, listed.json.code);
+  assert.deepEqual(listed.json.corrections.map((row) => row.kind), ["VOID_ENTERED_IN_ERROR", "NOTE"]);
+  const asServer = S.corrServer;
+  assert.equal((await asServer.post("/corrections/note", { kind: "NOTE", orderId: S.voided.orderId, reason: "Not allowed" }, { "idempotency-key": randomBytes(16).toString("hex") })).status, 403);
+  assert.equal((await call("GET", `${asServer.prefix}/corrections?orderId=${S.voided.orderId}`, { token: S.server.token, headers: asServer.headers })).status, 403);
+  const otherRestaurant = await call("GET", `/api/restaurants/${S.b.restaurant.id}/pos/corrections?orderId=${S.voided.orderId}`, { token: S.manager.token, headers: till.headers });
+  assert.ok([401, 403, 404].includes(otherRestaurant.status), `another restaurant: ${otherRestaurant.status}`);
+});

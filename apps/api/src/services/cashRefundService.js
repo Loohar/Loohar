@@ -10,6 +10,7 @@ import { normalizeRefundIdempotencyKey, refundIdempotencyKeyHash } from "../modu
 import { POS_PERMISSION, assertPosFeature, assertPosPermission, httpError, requireCashRegisterAccess } from "./posService.js";
 
 const REFUNDABLE_STATUSES = ["PAID", "PARTIALLY_REFUNDED"];
+export const FULL_REFUND_CORRECTIONS = ["VOID_ENTERED_IN_ERROR", "DUPLICATE_PAYMENT"];
 
 export function isCashSalePayment(orderPayment) {
   return orderPayment?.provider === "MANUAL" && orderPayment?.quoteJson?.source === "POS_CASH";
@@ -46,7 +47,8 @@ export async function refundCashPayment({
   idempotencyKey,
   deviceId,
   fingerprint,
-  sessionDevice = null
+  sessionDevice = null,
+  correctionKind = null
 }) {
   await assertPosFeature(restaurantId, "POST");
   await assertPosPermission(user, restaurantId, POS_PERMISSION.REFUND_CASH);
@@ -59,6 +61,10 @@ export async function refundCashPayment({
     throw httpError("Enter the reason for this refund (3 to 500 characters).", 400, { code: "POS_CASH_REFUND_REASON_REQUIRED" });
   }
   if (!orderId) throw httpError("orderId is required.", 400, { code: "POS_CASH_ORDER_REQUIRED" });
+  // A void or duplicate-payment correction is a full refund that is also recorded as a correction.
+  if (correctionKind != null && !FULL_REFUND_CORRECTIONS.includes(correctionKind)) {
+    throw httpError("Unknown correction type.", 400, { code: "POS_CORRECTION_KIND_INVALID" });
+  }
 
   const { device, shift, cashDrawer } = await requireCashRegisterAccess({ restaurantId, user, deviceId, fingerprint, verifiedDevice: sessionDevice });
   const locationId = shift.locationId || device.locationId || null;
@@ -96,6 +102,10 @@ export async function refundCashPayment({
     const remainingCents = payment.totalCents - refundedBeforeCents;
     if (amountCents > remainingCents) {
       throw httpError("The refund is larger than the amount still refundable on this sale.", 409, { code: "POS_CASH_REFUND_EXCEEDS_BALANCE", remainingCents });
+    }
+
+    if (correctionKind && (refundedBeforeCents !== 0 || amountCents !== payment.totalCents)) {
+      throw httpError("A void or duplicate-payment correction must return the whole sale, with nothing refunded before.", 409, { code: "POS_CORRECTION_NOT_FULL_SALE", remainingCents });
     }
 
     await tx.$queryRaw`SELECT id FROM "CashDrawer" WHERE id = ${cashDrawer.id} FOR UPDATE`;
@@ -149,6 +159,24 @@ export async function refundCashPayment({
     if (fullyRefunded && order.payment) {
       await tx.payment.update({ where: { id: order.payment.id }, data: { status: "REFUNDED", refundedAt: now } });
     }
+    let correction = null;
+    if (correctionKind) {
+      correction = await tx.financialCorrection.create({
+        data: {
+          restaurantId,
+          locationId: shift.locationId,
+          kind: correctionKind,
+          orderId: order.id,
+          orderPaymentId: payment.id,
+          refundId: refund.id,
+          amountCents,
+          reason: cleanReason,
+          createdByUserId: user.id,
+          idempotencyKey: keyHash,
+          metadataJson: { ledgerId: ledger.id, shiftId: shift.id, cashDrawerId: drawer.id, originalStatus: payment.status }
+        }
+      });
+    }
     const receipt = await tx.posReceipt.create({
       data: {
         restaurantId,
@@ -184,6 +212,7 @@ export async function refundCashPayment({
         metadataJson: {
           orderId: order.id,
           refundId: refund.id,
+          correctionId: correction?.id || null,
           ledgerId: ledger.id,
           receiptId: receipt.id,
           reason: cleanReason,

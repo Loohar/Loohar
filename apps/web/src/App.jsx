@@ -9916,11 +9916,11 @@ function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, user, re
 
   // One key per refund attempt: sending the same amount again after a lost reply cannot refund twice.
   const refundKeysRef = useRef(new Map());
-  async function refundCashSale(order, amountCents, reason) {
-    const attempt = `${order.id}:${amountCents}:${order.restaurantOrderPayment?.refunds?.length || 0}`;
+  async function refundCashSale(order, amountCents, reason, correctionKind = null) {
+    const attempt = `${order.id}:${amountCents}:${correctionKind || "refund"}:${order.restaurantOrderPayment?.refunds?.length || 0}`;
     if (!refundKeysRef.current.has(attempt)) refundKeysRef.current.set(attempt, globalThis.crypto.randomUUID());
     try {
-      await posApi("/payments/cash/refund", { method: "POST", body: { orderId: order.id, amountCents, reason }, headers: { "idempotency-key": refundKeysRef.current.get(attempt) } });
+      await posApi("/payments/cash/refund", { method: "POST", body: { orderId: order.id, amountCents, reason, ...(correctionKind ? { correctionKind } : {}) }, headers: { "idempotency-key": refundKeysRef.current.get(attempt) } });
     } catch (posError) {
       return { error: posError?.message || "The refund was not recorded." };
     }

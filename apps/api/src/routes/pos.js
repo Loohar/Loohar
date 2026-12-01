@@ -40,6 +40,7 @@ import {
   withPosOfflineMenuProofs
 } from "../services/posService.js";
 import { refundCashPayment } from "../services/cashRefundService.js";
+import { addCorrectionNote, listCorrections } from "../services/financialCorrectionService.js";
 
 const router = express.Router();
 
@@ -519,11 +520,37 @@ router.post("/:restaurantId/pos/payments/cash/refund", requirePosSession, async 
       orderId: req.body?.orderId,
       amountCents: req.body?.amountCents,
       reason: req.body?.reason,
+      correctionKind: req.body?.correctionKind || null,
       idempotencyKey: req.get("idempotency-key"),
       sessionDevice: req.posSessionDevice,
       ...deviceContext(req)
     });
     res.status(result.replayed ? 200 : 201).json(result);
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post("/:restaurantId/pos/corrections/note", requirePosSession, async (req, res, next) => {
+  try {
+    const result = await addCorrectionNote({
+      restaurantId: req.resolvedRestaurantId,
+      user: req.user,
+      kind: req.body?.kind,
+      orderId: req.body?.orderId,
+      cashDrawerSessionId: req.body?.cashDrawerSessionId,
+      reason: req.body?.reason,
+      idempotencyKey: req.get("idempotency-key")
+    });
+    res.status(result.replayed ? 200 : 201).json(result);
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get("/:restaurantId/pos/corrections", requirePosSession, async (req, res, next) => {
+  try {
+    res.json(await listCorrections({ restaurantId: req.resolvedRestaurantId, user: req.user, orderId: req.query.orderId, cashDrawerSessionId: req.query.cashDrawerSessionId }));
   } catch (error) {
     next(error);
   }
