@@ -401,7 +401,8 @@ router.get("/:restaurantId/pos/recent-orders", posReadLimiter, requirePosSession
       restaurantId: req.resolvedRestaurantId,
       user: req.user,
       ...deviceContext(req),
-      recent: true
+      recent: true,
+      search: typeof req.query.search === "string" ? req.query.search : ""
     }));
   } catch (error) {
     next(error);

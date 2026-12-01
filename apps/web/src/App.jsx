@@ -6896,7 +6896,7 @@ function AuthPage({ mode = "platform", apiOnline, onLogin }) {
   const copy = {
     platform: { title: "Platform Login", detail: "Sign in to Loohar and continue to the dashboard for your role.", allowed: null },
     admin: { title: "Platform Owner Login", detail: "Super Admin access for tenant, domain, subscription, and audit management.", allowed: adminRoles },
-    restaurant: { title: "Restaurant Owner Login", detail: "Restaurant owner and staff access for orders, menu, delivery, loyalty, and operations.", allowed: restaurantRoles.concat(["CASHIER", "KITCHEN_STAFF"]) }
+    restaurant: { title: "Restaurant Sign In", detail: "Restaurant owner and staff access for orders, menu, delivery, loyalty, and operations.", allowed: restaurantRoles.concat(["CASHIER", "SERVER", "KITCHEN_STAFF"]) }
   }[mode];
   const demoRoleByMode = {
     platform: "SUPER_ADMIN",
@@ -9904,6 +9904,25 @@ function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, user, re
     }
   }
 
+  // One key per refund attempt: sending the same amount again after a lost reply cannot refund twice.
+  const refundKeysRef = useRef(new Map());
+  async function refundCashSale(order, amountCents, reason) {
+    const attempt = `${order.id}:${amountCents}:${order.restaurantOrderPayment?.refunds?.length || 0}`;
+    if (!refundKeysRef.current.has(attempt)) refundKeysRef.current.set(attempt, globalThis.crypto.randomUUID());
+    try {
+      await posApi("/payments/cash/refund", { method: "POST", body: { orderId: order.id, amountCents, reason }, headers: { "idempotency-key": refundKeysRef.current.get(attempt) } });
+    } catch (posError) {
+      return { error: posError?.message || "The refund was not recorded." };
+    }
+    await Promise.allSettled([loadOrderLists(), refreshPosConfig()]);
+    return { error: "" };
+  }
+
+  async function searchPosOrders(orderNumber) {
+    const payload = await posApi(`/recent-orders?search=${encodeURIComponent(orderNumber)}`);
+    return payload.orders || [];
+  }
+
   async function loadOrderLists(sessionOverride = null) {
     if (!activeDevice?.id) return;
     if (inflightOrderListsRef.current) return inflightOrderListsRef.current;
@@ -10543,6 +10562,8 @@ function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, user, re
           emptyText={orderListMode === "open" ? "No open orders at this location." : "No recent orders at this location."}
           onBack={returnHome}
           onSelect={openOrderReceipt}
+          onRefund={orderListMode === "recent" && (config?.permissions || []).includes("POS_REFUND_CASH") ? refundCashSale : null}
+          onSearch={orderListMode === "recent" && (config?.permissions || []).includes("POS_REFUND_CASH") ? searchPosOrders : null}
         />
       );
       break;

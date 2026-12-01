@@ -281,7 +281,8 @@
     "test:logout-expired-token-db": "node --test scripts/logout-expired-token-db-test.mjs",
     "test:checkout-customer-binding-db": "node --experimental-test-module-mocks --test scripts/checkout-customer-binding-db-test.mjs",
     "test:native-ui": "node scripts/test-native-ui.mjs",
-    "test:android-ui": "node scripts/test-android-ui.mjs"
+    "test:android-ui": "node scripts/test-android-ui.mjs",
+    "test:tax-address": "node --test scripts/tax-address-test.mjs"
   },
   "devDependencies": {
     "jsqr": "^1.4.0",

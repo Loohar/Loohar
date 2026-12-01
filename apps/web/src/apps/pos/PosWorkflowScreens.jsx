@@ -644,12 +644,94 @@ export function PaymentResultScreen({ success, order, changeDueCents, amountPaid
   );
 }
 
-export function PosOrdersScreen({ title, eyebrow, orders, emptyText, onBack, onRecall, onSelect }) {
+// How much of a cash sale can still be handed back, from the refund rows the server sent.
+export function cashRefundableCents(order) {
+  const payment = order?.restaurantOrderPayment;
+  if (payment?.provider !== "MANUAL" || payment.quoteJson?.source !== "POS_CASH" || !["PAID", "PARTIALLY_REFUNDED"].includes(payment.status)) return 0;
+  const held = (payment.refunds || []).filter((refund) => ["PENDING", "SUCCEEDED"].includes(refund.status)).reduce((sum, refund) => sum + refund.amountCents, 0);
+  return Math.max(0, payment.totalCents - held);
+}
+
+function CashRefundPanel({ order, onRefund, onClose }) {
+  const [amount, setAmount] = useState("");
+  const [reason, setReason] = useState("");
+  const [handedBack, setHandedBack] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const remaining = cashRefundableCents(order);
+  const cents = /^\d+(\.\d{0,2})?$/.test(amount.trim()) ? Math.round(Number(amount) * 100) : 0;
+  const ready = cents > 0 && cents <= remaining && reason.trim().length >= 3 && handedBack && !busy;
+  async function submit(event) {
+    event.preventDefault();
+    if (!ready) return;
+    setBusy(true);
+    setError("");
+    const failure = await onRefund(order, cents, reason.trim());
+    setBusy(false);
+    if (failure) setError(failure);
+  }
+  return (
+    <form className="pos-reader-settings pos-refund-form" onSubmit={submit} aria-label={`Cash refund for ${order.orderNumber}`}>
+      <div>
+        <strong>Cash refund · {order.orderNumber}</strong>
+        <span>Paid {money(order.restaurantOrderPayment.totalCents)}. Up to {money(remaining)} can still be refunded. The original sale is kept.</span>
+      </div>
+      <label><span>Refund amount</span><input type="number" inputMode="decimal" min="0.01" step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} aria-label="Refund amount" /></label>
+      <button className="button-muted" type="button" onClick={() => setAmount((remaining / 100).toFixed(2))}>Use full {money(remaining)}</button>
+      <label><span>Reason</span><input value={reason} maxLength={500} onChange={(event) => setReason(event.target.value)} aria-label="Refund reason" placeholder="e.g. item returned" /></label>
+      <label className="checkbox-row"><input type="checkbox" checked={handedBack} onChange={(event) => setHandedBack(event.target.checked)} /><span>I am handing this cash to the customer from the drawer</span></label>
+      {cents > remaining ? <small className="pos-cash-disabled-reason">That is more than can still be refunded.</small> : null}
+      {error ? <div className="pos-alert" role="alert">{error}</div> : null}
+      <div className="pos-workflow-actions">
+        <button className="button-danger" type="submit" disabled={!ready}>{busy ? "Recording..." : cents > 0 ? `Refund ${money(cents)}` : "Refund"}</button>
+        <button className="button-muted" type="button" onClick={onClose} disabled={busy}>Cancel</button>
+      </div>
+    </form>
+  );
+}
+
+export function PosOrdersScreen({ title, eyebrow, orders, emptyText, onBack, onRecall, onSelect, onRefund = null, onSearch = null }) {
+  const [refundOrderId, setRefundOrderId] = useState("");
+  const [searchText, setSearchText] = useState("");
+  const [found, setFound] = useState(null);
+  const [searchError, setSearchError] = useState("");
+  const [done, setDone] = useState("");
+  const listed = found || orders;
+  const refunding = listed?.find((order) => order.id === refundOrderId) || null;
+  async function search(event) {
+    event.preventDefault();
+    setSearchError("");
+    setRefundOrderId("");
+    if (!searchText.trim()) { setFound(null); return; }
+    try {
+      setFound(await onSearch(searchText.trim()));
+    } catch (failure) {
+      setSearchError(failure?.message || "The search failed.");
+    }
+  }
+  async function refund(order, amountCents, reason) {
+    const result = await onRefund(order, amountCents, reason);
+    if (result.error) return result.error;
+    setRefundOrderId("");
+    setDone(`${money(amountCents)} refund recorded for ${order.orderNumber}. Hand the customer ${money(amountCents)}.`);
+    if (found) setFound(await onSearch(searchText.trim()).catch(() => null));
+    return "";
+  }
   return (
     <section className="pos-workflow-screen">
       <PosScreenHeader eyebrow={eyebrow} title={title} onBack={onBack} />
+      {onSearch ? (
+        <form className="pos-order-search" onSubmit={search}>
+          <input value={searchText} maxLength={60} onChange={(event) => setSearchText(event.target.value)} aria-label="Find an order by number" placeholder="Order number, any date" />
+          <button className="button-muted" type="submit">Find order</button>
+          {found ? <button className="button-muted" type="button" onClick={() => { setFound(null); setSearchText(""); }}>Show today</button> : null}
+        </form>
+      ) : null}
+      {searchError ? <div className="pos-alert" role="alert">{searchError}</div> : null}
+      {done ? <div className="success-box" role="status">{done}</div> : null}
+      {refunding ? <CashRefundPanel key={refunding.id} order={refunding} onRefund={refund} onClose={() => setRefundOrderId("")} /> : null}
       <div className="pos-order-list">
-        {orders?.length ? orders.map((order) => <article key={order.id}><div><strong>{order.orderNumber || order.name || "Order"}</strong><span>{order.customer?.name || order.customerJson?.name || "Walk-in guest"} · {order.status || "HELD"}</span><span>{order.createdAt ? new Date(order.createdAt).toLocaleString() : ""}</span></div><strong>{order.totalCents == null ? "" : money(order.totalCents)}</strong>{onRecall ? <button className="button-muted" type="button" onClick={() => onRecall(order)}>Recall</button> : null}{onSelect ? <button className="button-muted" type="button" onClick={() => onSelect(order)}>Open</button> : null}</article>) : <div className="empty-state"><ReceiptText size={28} /><strong>{emptyText}</strong></div>}
+        {listed?.length ? listed.map((order) => <article key={order.id}><div><strong>{order.orderNumber || order.name || "Order"}</strong><span>{order.customer?.name || order.customerJson?.name || "Walk-in guest"} · {order.status || "HELD"}</span><span>{order.createdAt ? new Date(order.createdAt).toLocaleString() : ""}</span></div><strong>{order.totalCents == null ? "" : money(order.totalCents)}</strong>{onRecall ? <button className="button-muted" type="button" onClick={() => onRecall(order)}>Recall</button> : null}{onSelect ? <button className="button-muted" type="button" onClick={() => onSelect(order)}>Open</button> : null}{onRefund && cashRefundableCents(order) > 0 ? <button className="button-muted" type="button" onClick={() => { setDone(""); setRefundOrderId(order.id); }}>Refund cash</button> : null}</article>) : <div className="empty-state"><ReceiptText size={28} /><strong>{found ? "No order with that number at this location." : emptyText}</strong></div>}
       </div>
     </section>
   );

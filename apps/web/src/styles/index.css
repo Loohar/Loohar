@@ -4729,6 +4729,32 @@ textarea {
     @apply mt-4 grid gap-3 rounded-md border border-line bg-slate-50 p-4 text-sm;
   }
 
+  .button-danger {
+    @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-md bg-red-700 px-4 py-2 text-sm font-bold text-white transition hover:bg-red-800 disabled:cursor-not-allowed disabled:opacity-45;
+  }
+
+  .pos-refund-form strong,
+  .pos-refund-form span {
+    @apply block;
+  }
+
+  .pos-refund-form label:not(.checkbox-row) {
+    @apply grid gap-1 font-bold text-slate-600;
+  }
+
+  .pos-refund-form input:not([type="checkbox"]),
+  .pos-order-search input {
+    @apply min-h-11 w-full min-w-0 rounded-md border border-line bg-white px-3 text-sm font-semibold text-slate-700;
+  }
+
+  .pos-refund-form .checkbox-row {
+    @apply flex items-center gap-2 font-semibold text-slate-700;
+  }
+
+  .pos-order-search {
+    @apply mt-4 flex flex-col gap-2 sm:flex-row;
+  }
+
   .pos-reader-list li {
     @apply flex items-center justify-between gap-3 border-b border-line py-2 font-semibold text-slate-600 last:border-b-0;
   }

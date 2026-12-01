@@ -470,3 +470,116 @@ test("the next drawer session starts clean", async () => {
   const closed = await S.till.post(`/shifts/${next.json.shift.id}/clock-out`, { closingCashCents: 25800 });
   assert.deepEqual([closed.json.shift.expectedCashCents, closed.json.shift.discrepancyCents], [25800, 0]);
 });
+
+const MANAGEMENT_PAGES = ["settings", "settings/audit", "dashboard", "profile", "menu/items", "orders", "staff", "employees", "customers", "coupons", "loyalty", "inventory", "reporting/payments", "reporting/daily", "reports/sales", "analytics", "locations", "tax-profiles"];
+
+test("owners and managers can add a server; the server account is frontline staff", async () => {
+  for (const [label, actor] of [["owner", S.owner], ["manager", S.manager]]) {
+    const created = await call("POST", `/api/restaurants/${S.a.restaurant.id}/employees`, { token: actor.token, body: { name: `New server by ${label}`, email: `new-server-${label}-${run}@example.test`, role: "SERVER" } });
+    assert.equal(created.status, 201, `${label}: ${created.json.code || created.json.error}`);
+    assert.equal(created.json.employee.role, "SERVER", "not silently turned into another role");
+    const staff = await prisma.restaurantStaff.findUnique({ where: { userId: created.json.employee.id } });
+    assert.equal(staff.role, "SERVER");
+  }
+  S.server = await makeUser("SERVER", S.a.restaurant.id, "server-a");
+});
+
+test("management pages refuse servers and cashiers, and the same pages open for a manager", async () => {
+  const id = S.a.restaurant.id;
+  for (const page of MANAGEMENT_PAGES) {
+    const path = `/api/restaurants/${id}/${page}`;
+    assert.equal((await call("GET", path, { token: S.manager.token })).status, 200, `the page exists: ${page}`);
+    for (const [label, user] of [["server", S.server], ["cashier", S.cashier]]) {
+      assert.equal((await call("GET", path, { token: user.token })).status, 403, `${label} ${page}`);
+    }
+  }
+  const writes = [["POST", "menu/items"], ["PATCH", "profile"], ["POST", "employees"], ["POST", "staff"], ["POST", "coupons"], ["PATCH", "settings/payments"]];
+  for (const [method, page] of writes) {
+    assert.equal((await call(method, `/api/restaurants/${id}/${page}`, { token: S.server.token, body: { name: "x", role: "RESTAURANT_MANAGER" } })).status, 403, `server ${method} ${page}`);
+  }
+  assert.equal((await call("GET", `/api/admin/financials/restaurants/${id}/report`, { token: S.server.token })).status, 403);
+  assert.equal((await call("GET", `/api/restaurants/${S.b.restaurant.id}/pos/config`, { token: S.server.token })).status, 403, "another restaurant's register");
+  const registered = await call("POST", `/api/restaurants/${id}/pos/devices`, { token: S.server.token, headers: { "x-loohar-device-fingerprint": `${run}-rogue` }, body: { name: "rogue", deviceType: "MAIN_TERMINAL", locationId: S.a.location.id } });
+  assert.equal(registered.status, 403, "a server cannot enrol a device");
+});
+
+test("the kitchen screen is for kitchen staff and managers, not cashiers or servers", async () => {
+  const path = `/api/kitchen/${S.a.restaurant.id}/orders`;
+  S.cook = await makeUser("KITCHEN_STAFF", S.a.restaurant.id, "cook-a");
+  for (const [label, user, status] of [["manager", S.manager, 200], ["kitchen", S.cook, 200], ["cashier", S.cashier, 403], ["server", S.server, 403]]) {
+    const response = await call("GET", path, { token: user.token });
+    assert.equal(response.status, status, `${label}: ${response.status} ${response.json.code || response.json.error || ""}`);
+  }
+});
+
+test("a server takes orders and cash on a drawer a manager opened, and nothing more", async () => {
+  const till = S.till;
+  const config = await call("GET", `${till.prefix}/config`, { token: S.server.token, headers: { "x-loohar-device-id": till.device.id, "x-loohar-device-fingerprint": `${run}-till-a` } });
+  assert.equal(config.status, 200, config.json.code);
+  const granted = (config.json.config || config.json).permissions;
+  for (const permission of ["POS_ACCEPT_CASH", "POS_SEND_TO_KITCHEN", "POS_CREATE_ORDER"]) assert.ok(granted.includes(permission), permission);
+  for (const permission of ["POS_REFUND_CASH", "POS_APPLY_DISCOUNT", "POS_MANAGE_DEVICES", "POS_VIEW_REPORTS", "POS_OPEN_CASH_DRAWER", "POS_CLOSE_CASH_DRAWER"]) assert.ok(!granted.includes(permission), permission);
+
+  // The drawer is closed: a server may not start a session on it.
+  await assert.rejects(openRegister(S.a, S.server, "till-a", 5000, till.device), /clock in: 403 POS_PERMISSION_DENIED/);
+  assert.equal((await till.drawer()).status, "CLOSED");
+
+  const managerShift = await till.post("/shifts/clock-in", { cashDrawerId: till.device.cashDrawerId, openingCashCents: 10000 });
+  assert.ok(managerShift.status < 300, managerShift.json.code);
+  const serverTill = await openRegister(S.a, S.server, "till-a", 999999, till.device);
+  assert.equal((await till.drawer()).currentBalanceCents, 10000, "joining does not reset the drawer");
+
+  const quoted = await serverTill.quote([["nineteen"]]);
+  assert.equal(quoted.status, 201, quoted.json.code || quoted.json.error);
+  const paid = await serverTill.pay(quoted.json.quote.id, 2500);
+  assert.equal(paid.status, 201, paid.json.code || paid.json.error);
+  assert.deepEqual([paid.json.order.totalCents, paid.json.changeDueCents], [2159, 341]);
+  assert.equal((await till.drawer()).currentBalanceCents, 12159);
+  assert.equal((await prisma.restaurantOrderPayment.findUnique({ where: { orderId: paid.json.order.id } })).quoteJson.cashTender.cashierUserId, S.server.id);
+
+  assert.equal((await serverTill.refund(paid.json.order.id, 100)).status, 403, "no refunds");
+  assert.equal((await serverTill.quote([["hundred"]], { discountCents: 500 })).status, 403, "no discounts");
+  const others = await serverTill.post(`/shifts/${managerShift.json.shift.id}/clock-out`, { closingCashCents: 12159 });
+  assert.deepEqual([others.status, others.json.code], [403, "POS_SHIFT_NOT_YOURS"], "a server cannot close another employee's shift");
+  const cashierTill = await openRegister(S.a, S.cashier, "till-a", 0, till.device);
+  const byCashier = await cashierTill.post(`/shifts/${serverTill.shift.id}/clock-out`, {});
+  assert.deepEqual([byCashier.status, byCashier.json.code], [403, "POS_SHIFT_NOT_YOURS"], "nor can a cashier");
+  assert.equal((await cashierTill.post(`/shifts/${cashierTill.shift.id}/clock-out`, {})).status, 200);
+
+  // Once the manager leaves, the server is last on the drawer and may not count it out.
+  assert.equal((await till.post(`/shifts/${managerShift.json.shift.id}/clock-out`, {})).status, 200);
+  const counted = await serverTill.post(`/shifts/${serverTill.shift.id}/clock-out`, { closingCashCents: 12159 });
+  assert.deepEqual([counted.status, counted.json.code], [403, "POS_PERMISSION_DENIED"]);
+  assert.equal((await till.drawer()).status, "OPEN");
+  const byManager = await till.post(`/shifts/${serverTill.shift.id}/clock-out`, { closingCashCents: 12159 });
+  assert.equal(byManager.status, 200, byManager.json.code || byManager.json.error);
+  assert.equal(byManager.json.shift.discrepancyCents, 0);
+});
+
+test("an older sale is found by its number for a refund, only with refund permission", async () => {
+  const sale = S.sales[1];
+  const till = await openRegister(S.a, S.manager, "till-a", 20000, S.till.device);
+  const stored = await prisma.order.findUnique({ where: { id: sale.orderId } });
+  await prisma.order.update({ where: { id: stored.id }, data: { createdAt: new Date(Date.now() - 6 * 86400000) } });
+  const get = (session, query = "") => call("GET", `${session.prefix}/recent-orders${query}`, { token: session.user.token, headers: session.headers });
+
+  const today = await get(till);
+  assert.equal(today.status, 200, today.json.code);
+  assert.ok(!today.json.orders.some((order) => order.id === stored.id), "today's list does not reach back");
+
+  const found = await get(till, `?search=${encodeURIComponent(stored.orderNumber.toLowerCase())}`);
+  assert.deepEqual([found.status, found.json.scope, found.json.orders.map((order) => order.id)], [200, "SEARCH", [stored.id]]);
+  assert.ok(Array.isArray(found.json.orders[0].restaurantOrderPayment.refunds), "refund history comes with the order");
+
+  const asServer = await openRegister(S.a, S.server, "till-a", 0, till.device);
+  assert.equal((await get(asServer)).status, 200, "a server still sees today's orders");
+  assert.equal((await get(asServer, `?search=${stored.orderNumber}`)).status, 403, "but cannot search older sales");
+
+  const before = await prisma.restaurantOrderPayment.findUnique({ where: { orderId: stored.id }, include: { refunds: true } });
+  const refundable = before.totalCents - before.refunds.reduce((sum, refund) => sum + refund.amountCents, 0);
+  assert.ok(refundable > 0, "this sale still has a balance to refund");
+  const refunded = await till.refund(stored.id, 1, "Charged twice for a side");
+  assert.equal(refunded.status, 201, refunded.json.code);
+  const after = await prisma.restaurantOrderPayment.findUnique({ where: { orderId: stored.id } });
+  assert.deepEqual([after.totalCents, after.subtotalCents, after.taxCents], [before.totalCents, before.subtotalCents, before.taxCents], "the original sale is unchanged");
+});
