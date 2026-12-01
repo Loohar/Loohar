@@ -186,7 +186,7 @@ const resetPasswordSchema = z.object({
 const demoLoginSchema = z.object({
   body: z.object({
     mode: z.enum(["platform", "admin", "restaurant", "driver", "customer"]).optional(),
-    role: z.enum(["SUPER_ADMIN", "TENANT_OWNER", "RESTAURANT_ADMIN", "RESTAURANT_OWNER", "RESTAURANT_MANAGER", "CASHIER", "KITCHEN_STAFF", "DRIVER", "CUSTOMER"]).optional()
+    role: z.enum(["SUPER_ADMIN", "TENANT_OWNER", "RESTAURANT_ADMIN", "RESTAURANT_OWNER", "RESTAURANT_MANAGER", "CASHIER", "SERVER", "KITCHEN_STAFF", "DRIVER", "CUSTOMER"]).optional()
   }).default({})
 });
 

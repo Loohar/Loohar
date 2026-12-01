@@ -189,7 +189,11 @@ const reservedTenantHosts = new Set([tenantRootDomain, appDomain, vercelProjectD
 const adminRoles = ["SUPER_ADMIN"];
 const restaurantRoles = ["TENANT_OWNER", "RESTAURANT_ADMIN", "RESTAURANT_OWNER", "RESTAURANT_MANAGER"];
 const restaurantStaffRoles = [...restaurantRoles, "CASHIER", "KITCHEN_STAFF"];
-const kitchenRoles = restaurantStaffRoles;
+const kitchenRoles = [...restaurantRoles, "KITCHEN_STAFF"];
+// Cashiers and servers work only on the register; they have no management screens.
+const registerOnlyRoles = ["CASHIER", "SERVER"];
+const registerRoles = [...restaurantRoles, ...registerOnlyRoles];
+const signedInStaffRoles = [...restaurantStaffRoles, "SERVER"];
 const customerRoles = ["CUSTOMER"];
 const strongPasswordChecks = [
   { label: "At least 12 characters", test: (value) => value.length >= 12 },
@@ -1616,6 +1620,7 @@ function restaurantOperationsNavigation(user, restaurantSlug, path) {
   const showSetup = restaurantRoles.includes(user?.role) && (!restaurantOnboardingComplete(user) || path.includes("/onboarding"));
   const items = restaurantPageOrder
     .filter((page) => page !== "kitchen" || canUseKitchen)
+    .filter((page) => restaurantRoles.includes(normalizeRole(user?.role)) || page === "kitchen")
     .map((page) => ({
       ...restaurantPageDefinitions[page],
       href: restaurantPagePath(slug, page),
@@ -1632,6 +1637,7 @@ function dashboardPathFor(user) {
   const restaurantPath = slug ? `/restaurant/${slug}/dashboard` : "/restaurant/dashboard";
   const onboardingPath = slug ? `/restaurant/${slug}/onboarding` : "/restaurant/onboarding";
   const kitchenPath = slug ? `/kitchen/${slug}` : "/kitchen";
+  const registerPath = slug ? `/restaurant/${slug}/pos` : "/restaurant/pos";
   const needsOnboarding = restaurantRoles.includes(normalizeRole(user?.role)) && !restaurantOnboardingComplete(user);
   const destinations = {
     SUPER_ADMIN: "/admin",
@@ -1639,7 +1645,8 @@ function dashboardPathFor(user) {
     RESTAURANT_ADMIN: needsOnboarding ? onboardingPath : restaurantPath,
     RESTAURANT_OWNER: needsOnboarding ? onboardingPath : restaurantPath,
     RESTAURANT_MANAGER: needsOnboarding ? onboardingPath : restaurantPath,
-    CASHIER: kitchenPath,
+    CASHIER: registerPath,
+    SERVER: registerPath,
     KITCHEN_STAFF: kitchenPath,
     DRIVER: "/driver",
     CUSTOMER: "/customer"
@@ -1717,7 +1724,8 @@ function returnToForUser(user) {
   const fallback = dashboardPathFor(user);
   const requested = safeReturnTo(fallback);
   if (user?.role === "SUPER_ADMIN" && requested.startsWith("/admin")) return requested;
-  if (restaurantStaffRoles.includes(user?.role) && (requested.startsWith("/restaurant") || requested.startsWith("/kitchen"))) return legacyRestaurantRedirectPath(requested, user) || requested;
+  if (registerOnlyRoles.includes(user?.role) && !/\/(pos|kiosk)\/?$/.test(requested)) return fallback;
+  if (signedInStaffRoles.includes(user?.role) && (requested.startsWith("/restaurant") || requested.startsWith("/kitchen"))) return legacyRestaurantRedirectPath(requested, user) || requested;
   if (user?.role === "DRIVER" && requested.startsWith("/driver")) return requested;
   if (user?.role === "CUSTOMER" && (requested.startsWith("/customer") || requested.startsWith("/app/order"))) return requested;
   return fallback;
@@ -8487,7 +8495,7 @@ function posOperationalNotes(orderType, customer, tableNumber, notes) {
   return [...(details[orderType] || []), String(notes || "").trim()].filter(Boolean).join("\n");
 }
 
-function RestaurantKioskShell({ apiOnline, apiMode, authReady, token, user, restaurantSlug, onLogout }) {
+function RestaurantKioskShell({ apiOnline, apiMode, authReady, token, user, restaurantSlug, onLogout, registerOnly = false }) {
   const ownerOperator = posCanManageSubscription(user);
   const profile = {
     id: user?.restaurantId,
@@ -8505,7 +8513,7 @@ function RestaurantKioskShell({ apiOnline, apiMode, authReady, token, user, rest
         </div>
       </header>
       <main className="pos-kiosk-main">
-        <RestaurantPosWorkspace apiOnline={apiOnline} apiMode={apiMode} authReady={authReady} token={token} user={user} restaurantId={user?.restaurantId} restaurantSlug={profile.slug} profile={profile} kioskOnly />
+        <RestaurantPosWorkspace apiOnline={apiOnline} apiMode={apiMode} authReady={authReady} token={token} user={user} restaurantId={user?.restaurantId} restaurantSlug={profile.slug} profile={profile} kioskOnly={!registerOnly} />
       </main>
     </div>
   );
@@ -13453,7 +13461,7 @@ function RestaurantApp({ apiOnline, apiMode, authReady, token, user, initialSlug
             <input className="input" placeholder="Email" value={employeeForm.email} onChange={(event) => setEmployeeForm({ ...employeeForm, email: event.target.value })} />
             <input className="input" placeholder="Phone" value={employeeForm.phone} onChange={(event) => setEmployeeForm({ ...employeeForm, phone: event.target.value })} />
             <select className="select" value={employeeForm.role} onChange={(event) => setEmployeeForm({ ...employeeForm, role: event.target.value })}>
-              {["RESTAURANT_MANAGER", "CASHIER", "KITCHEN_STAFF", "DRIVER"].map((role) => <option value={role} key={role}>{readable(role)}</option>)}
+              {["RESTAURANT_MANAGER", "CASHIER", "SERVER", "KITCHEN_STAFF", "DRIVER"].map((role) => <option value={role} key={role}>{readable(role)}</option>)}
             </select>
             <button className="button-primary md:col-span-2" type="submit"><UserCog size={16} />Add Employee</button>
           </form>
@@ -15955,7 +15963,11 @@ export default function App() {
     const restaurantPage = restaurantPageFromPath(initialPath);
     const legacyRestaurantRedirect = user ? legacyRestaurantRedirectPath(initialPath, user) : "";
     const restaurantShellSlug = restaurantSlug || primaryRestaurantSlugFor(user);
-    const allowedRestaurantRouteRoles = restaurantPage === "kitchen" || restaurantPage === "kiosk" ? restaurantStaffRoles : restaurantRoles;
+    const allowedRestaurantRouteRoles = restaurantPage === "kitchen" ? kitchenRoles
+      : restaurantPage === "kiosk" ? signedInStaffRoles
+        : restaurantPage === "pos" ? registerRoles
+          : restaurantRoles;
+    const registerOnlyUser = registerOnlyRoles.includes(user?.role);
     const canOpenRestaurant = allowedRestaurantRouteRoles.includes(user?.role) && canAccessTenantRoute(user, initialPath, "restaurant") && !requiresPasswordChange(user);
     const shouldResumeOnboarding = canOpenRestaurant && restaurantRoles.includes(user?.role) && !restaurantOnboardingComplete(user) && !isRestaurantOnboardingRoute && (initialPath === "/restaurant" || initialPath === `/restaurant/${restaurantSlug}`);
     const restaurantContent = isRestaurantOnboardingRoute
@@ -15968,6 +15980,10 @@ export default function App() {
     const canRenderImmediatePosShell = ["pos", "kiosk"].includes(restaurantPage) && Boolean(user);
     if ((apiMode === "CHECKING" || (apiOnline && authChecking)) && !canRenderImmediatePosShell) return <AppLoadingState />;
     if (legacyRestaurantRedirect) return <Redirecting to={legacyRestaurantRedirect} />;
+    // A cashier or server who follows a link to a management page is taken to the register.
+    if (registerOnlyUser && restaurantPage === "dashboard" && canAccessTenantRoute(user, initialPath, "restaurant") && !requiresPasswordChange(user)) {
+      return <Redirecting to={dashboardPathFor(user)} />;
+    }
     if (!canOpenRestaurant) {
       const deniedDetail = restaurantPage === "kiosk"
         ? "This secure kiosk route is only for assigned restaurant staff with POS access."
@@ -15975,6 +15991,9 @@ export default function App() {
       return !user
         ? <AccessDenied title="Please sign in to continue." loginHref={loginHrefWithReturnTo("/restaurant/login")} detail="Restaurant login is required for this route." />
         : <AccessDenied loginHref="/restaurant/login" detail={deniedDetail} />;
+    }
+    if (registerOnlyUser && restaurantPage === "pos") {
+      return <RestaurantKioskShell apiOnline={apiOnline} apiMode={apiMode} authReady={apiMode === "LIVE" && !authChecking} token={token} user={user} restaurantSlug={restaurantShellSlug} onLogout={logout} registerOnly />;
     }
     if (restaurantPage === "kiosk") {
       return <RestaurantKioskShell apiOnline={apiOnline} apiMode={apiMode} authReady={apiMode === "LIVE" && !authChecking} token={token} user={user} restaurantSlug={restaurantShellSlug} onLogout={logout} />;

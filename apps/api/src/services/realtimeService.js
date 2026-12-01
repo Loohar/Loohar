@@ -22,7 +22,6 @@ const kitchenRoles = new Set([
   "RESTAURANT_OWNER",
   "RESTAURANT_ADMIN",
   "RESTAURANT_MANAGER",
-  "CASHIER",
   "KITCHEN_STAFF",
   "SUPER_ADMIN"
 ]);

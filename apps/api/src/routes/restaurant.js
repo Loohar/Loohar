@@ -198,6 +198,7 @@ function permissionsForRole(role) {
     RESTAURANT_OWNER: ["all"],
     RESTAURANT_MANAGER: ["orders", "kitchen", "employees", "drivers", "inventory", "reports", "settings"],
     CASHIER: ["orders", "receipts", "customers"],
+    SERVER: ["orders", "receipts"],
     KITCHEN_STAFF: ["kitchen", "orders"],
     DRIVER: ["deliveries"]
   };
@@ -205,12 +206,12 @@ function permissionsForRole(role) {
 }
 
 function sanitizeEmployeeRole(role = "KITCHEN_STAFF") {
-  const allowed = ["RESTAURANT_MANAGER", "CASHIER", "KITCHEN_STAFF", "DRIVER"];
+  const allowed = ["RESTAURANT_MANAGER", "CASHIER", "SERVER", "KITCHEN_STAFF", "DRIVER"];
   return allowed.includes(role) ? role : "KITCHEN_STAFF";
 }
 
 const OWNER_LEVEL_ROLES = new Set(["SUPER_ADMIN", "TENANT_OWNER", "RESTAURANT_OWNER", "RESTAURANT_ADMIN"]);
-const FRONTLINE_ROLES = new Set(["CASHIER", "KITCHEN_STAFF", "DRIVER"]);
+const FRONTLINE_ROLES = new Set(["CASHIER", "SERVER", "KITCHEN_STAFF", "DRIVER"]);
 
 function employeeAuthorizationError(message) {
   const error = new Error(message);
@@ -224,7 +225,7 @@ function employeeAuthorizationError(message) {
 function assertCanManageEmployeeRole(actor, role) {
   if (OWNER_LEVEL_ROLES.has(role)) throw employeeAuthorizationError("Owner and admin accounts cannot be managed here.");
   if (actor.role === "RESTAURANT_MANAGER" && !FRONTLINE_ROLES.has(role)) {
-    throw employeeAuthorizationError("Managers can only manage cashier, kitchen and driver accounts.");
+    throw employeeAuthorizationError("Managers can only manage cashier, server, kitchen and driver accounts.");
   }
 }
 
@@ -926,7 +927,7 @@ async function settingsSectionSnapshot(req, sectionId) {
   }
   if (sectionId === "staff-roles") {
     const employees = await prisma.user.findMany({
-      where: { restaurantId, role: { in: ["TENANT_OWNER", "RESTAURANT_ADMIN", "RESTAURANT_OWNER", "RESTAURANT_MANAGER", "CASHIER", "KITCHEN_STAFF", "DRIVER"] }, status: { not: "DELETED" } },
+      where: { restaurantId, role: { in: ["TENANT_OWNER", "RESTAURANT_ADMIN", "RESTAURANT_OWNER", "RESTAURANT_MANAGER", "CASHIER", "SERVER", "KITCHEN_STAFF", "DRIVER"] }, status: { not: "DELETED" } },
       select: { id: true, name: true, email: true, phone: true, role: true, status: true, createdAt: true },
       orderBy: { createdAt: "desc" }
     });

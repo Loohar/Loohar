@@ -807,7 +807,7 @@ export function OfflineReviewScreen({ records = [], saving, note = "", setNote =
 export function RegisterSettingsScreen({ device, deviceForm, setDeviceForm, locations, saving, ownerOperator, pinConfigured, pinValue, setPinValue, currentPinValue = "", setCurrentPinValue = () => {}, onSavePin, onRegister, onKiosk, onBack, terminalReaders = [], readerForm = { registrationCode: "", label: "" }, setReaderForm = () => {}, onPairReader = null, onRemoveReader = null }) {
   return (
     <section className="pos-workflow-screen">
-      <PosScreenHeader eyebrow="Manager workspace" title="Register settings" detail="Device, location, lock, payment, and kiosk controls stay outside order entry." onBack={device ? onBack : null} />
+      <PosScreenHeader eyebrow={ownerOperator ? "Manager workspace" : "Your register access"} title={ownerOperator ? "Register settings" : "Register PIN"} detail={ownerOperator ? "Device, location, lock, payment, and kiosk controls stay outside order entry." : "Your PIN unlocks this register for you. Only you should know it."} onBack={device ? onBack : null} />
       {/* Loohar's apps are installed from loohar.com rather than a store, so a restaurant running the
           register in a browser has no way to discover that a dedicated app exists. Shown only there:
           inside the app it would be an invitation to install what you are already using. */}
@@ -823,7 +823,8 @@ export function RegisterSettingsScreen({ device, deviceForm, setDeviceForm, loca
           </div>
         </div>
       ) : null}
-      {!ownerOperator ? <div className="pos-notice warn"><Settings2 size={20} /><div><strong>Manager permission required</strong><span>Ask a restaurant owner or manager to configure this register.</span></div></div> : null}
+      {!ownerOperator && !device ? <div className="pos-notice warn"><Settings2 size={20} /><div><strong>Manager permission required</strong><span>Ask a restaurant owner or manager to configure this register.</span></div></div> : null}
+      {ownerOperator || !device ? (
       <form className="pos-settings-grid" onSubmit={onRegister}>
         <label><span>Register name</span><input value={deviceForm.name} onChange={(event) => setDeviceForm((current) => ({ ...current, name: event.target.value }))} disabled={!ownerOperator} /></label>
         <label><span>Register type</span><select value={deviceForm.deviceType} onChange={(event) => setDeviceForm((current) => ({ ...current, deviceType: event.target.value }))} disabled={!ownerOperator}><option value="MAIN_TERMINAL">Main terminal</option><option value="POS_KIOSK">Customer kiosk</option><option value="APPROVED_MOBILE">Approved mobile</option><option value="KITCHEN_DISPLAY">Kitchen display</option><option value="MANAGER_DEVICE">Manager device</option></select></label>
@@ -831,7 +832,8 @@ export function RegisterSettingsScreen({ device, deviceForm, setDeviceForm, loca
         <label className="checkbox-row"><input type="checkbox" checked={deviceForm.cardPaymentsEnabled} onChange={(event) => setDeviceForm((current) => ({ ...current, cardPaymentsEnabled: event.target.checked }))} disabled={!ownerOperator} />Card terminal enabled</label>
         {ownerOperator ? <button className="button-primary" type="submit" disabled={saving}>{device ? "Update register" : "Register this device"}</button> : null}
       </form>
-      {device && ownerOperator ? <div className="pos-pin-settings"><div><strong>Cashier PIN</strong><span>{pinConfigured ? "A PIN is configured for your employee account." : "Set a 4–8 digit PIN before unlocking this register."}</span></div>{pinConfigured ? <input type="password" inputMode="numeric" autoComplete="current-password" value={currentPinValue} onChange={(event) => setCurrentPinValue(event.target.value.replace(/\D/g, "").slice(0, 8))} aria-label="Current cashier PIN" placeholder="Current PIN" /> : null}<input type="password" inputMode="numeric" autoComplete="new-password" value={pinValue} onChange={(event) => setPinValue(event.target.value.replace(/\D/g, "").slice(0, 8))} aria-label="New cashier PIN" placeholder="4–8 digits" /><button className="button-muted" type="button" onClick={onSavePin} disabled={saving || pinValue.length < 4 || (pinConfigured && currentPinValue.length < 4)}>Save PIN</button></div> : null}
+      ) : null}
+      {device ? <div className="pos-pin-settings"><div><strong>Your register PIN</strong><span>{pinConfigured ? "A PIN is configured for your employee account." : "Set a 4–8 digit PIN before unlocking this register."}</span></div>{pinConfigured ? <input type="password" inputMode="numeric" autoComplete="current-password" value={currentPinValue} onChange={(event) => setCurrentPinValue(event.target.value.replace(/\D/g, "").slice(0, 8))} aria-label="Current register PIN" placeholder="Current PIN" /> : null}<input type="password" inputMode="numeric" autoComplete="new-password" value={pinValue} onChange={(event) => setPinValue(event.target.value.replace(/\D/g, "").slice(0, 8))} aria-label="New register PIN" placeholder="4–8 digits" /><button className="button-muted" type="button" onClick={onSavePin} disabled={saving || pinValue.length < 4 || (pinConfigured && currentPinValue.length < 4)}>Save PIN</button></div> : null}
       {device && ownerOperator && onPairReader ? (
         <div className="pos-reader-settings">
           <div><strong>Card readers</strong><span>Pair a Stripe Terminal reader to take card payments at this register. Enter the pairing code shown on the reader.</span></div>

@@ -40,6 +40,8 @@ const mfa = await api("services/mfaService.js");
 const app = express();
 app.use(express.json({ limit: "1mb" }));
 app.use("/api/auth", (await api("routes/auth.js")).default);
+app.use("/api/admin", (await api("routes/superAdmin.js")).default);
+app.use("/api/kitchen", (await api("routes/kitchen.js")).default);
 app.use("/api/restaurants", (await api("routes/pos.js")).default);
 app.use("/api/restaurants", (await api("routes/taxProfiles.js")).default);
 app.use("/api/restaurants", (await api("routes/restaurant.js")).default);
@@ -117,7 +119,7 @@ async function openRegister(r, user, label, openingCashCents, existingDevice = n
     device = registered.json.device;
   }
   const deviceHeaders = { "x-loohar-device-id": device.id, "x-loohar-device-fingerprint": fingerprint };
-  const pinned = await call("PATCH", `${prefix}/pin`, { token: user.token, headers: deviceHeaders, body: { pin: "4821" } });
+  const pinned = await call("PATCH", `${prefix}/pin`, { token: user.token, headers: deviceHeaders, body: { pin: "4821", currentPin: "4821" } });
   assert.ok(pinned.status < 300, `set PIN: ${pinned.status} ${pinned.json.code}`);
   const unlocked = await call("POST", `${prefix}/unlock`, { token: user.token, headers: deviceHeaders, body: { pin: "4821" } });
   assert.equal(unlocked.status, 200, `unlock: ${unlocked.json.code}`);
