@@ -650,3 +650,31 @@ test("a server takes orders and cash on a drawer a manager opened, and nothing m
   assert.equal(byManager.status, 200, byManager.json.code || byManager.json.error);
   assert.equal(byManager.json.shift.discrepancyCents, 0);
 });
+
+test("an older sale is found by its number for a refund, only with refund permission", async () => {
+  const sale = S.sales[1];
+  const till = await openRegister(S.a, S.manager, "till-a", 20000, S.till.device);
+  const stored = await prisma.order.findUnique({ where: { id: sale.orderId } });
+  await prisma.order.update({ where: { id: stored.id }, data: { createdAt: new Date(Date.now() - 6 * 86400000) } });
+  const get = (session, query = "") => call("GET", `${session.prefix}/recent-orders${query}`, { token: session.user.token, headers: session.headers });
+
+  const today = await get(till);
+  assert.equal(today.status, 200, today.json.code);
+  assert.ok(!today.json.orders.some((order) => order.id === stored.id), "today's list does not reach back");
+
+  const found = await get(till, `?search=${encodeURIComponent(stored.orderNumber.toLowerCase())}`);
+  assert.deepEqual([found.status, found.json.scope, found.json.orders.map((order) => order.id)], [200, "SEARCH", [stored.id]]);
+  assert.ok(Array.isArray(found.json.orders[0].restaurantOrderPayment.refunds), "refund history comes with the order");
+
+  const asServer = await openRegister(S.a, S.server, "till-a", 0, till.device);
+  assert.equal((await get(asServer)).status, 200, "a server still sees today's orders");
+  assert.equal((await get(asServer, `?search=${stored.orderNumber}`)).status, 403, "but cannot search older sales");
+
+  const before = await prisma.restaurantOrderPayment.findUnique({ where: { orderId: stored.id }, include: { refunds: true } });
+  const refundable = before.totalCents - before.refunds.reduce((sum, refund) => sum + refund.amountCents, 0);
+  assert.ok(refundable > 0, "this sale still has a balance to refund");
+  const refunded = await till.refund(stored.id, 1, "Charged twice for a side");
+  assert.equal(refunded.status, 201, refunded.json.code);
+  const after = await prisma.restaurantOrderPayment.findUnique({ where: { orderId: stored.id } });
+  assert.deepEqual([after.totalCents, after.subtotalCents, after.taxCents], [before.totalCents, before.subtotalCents, before.taxCents], "the original sale is unchanged");
+});

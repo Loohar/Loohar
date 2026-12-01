@@ -504,8 +504,11 @@ export async function unlockPosDevice({ restaurantId, user, pin, deviceId, finge
   };
 }
 
-export async function listPosOrders({ restaurantId, user, deviceId, fingerprint, recent = false }) {
+export async function listPosOrders({ restaurantId, user, deviceId, fingerprint, recent = false, search = "" }) {
   await assertPosPermission(user, restaurantId, POS_PERMISSION.ACCESS);
+  const orderNumber = String(search || "").trim().slice(0, 60);
+  // Looking past today exists so an older sale can be refunded, so it needs the refund permission.
+  if (orderNumber) await assertPosPermission(user, restaurantId, POS_PERMISSION.REFUND_CASH);
   const device = await requireActiveDevice({ restaurantId, deviceId, fingerprint });
   const staff = await activeStaffProfile(restaurantId, user.id);
   const locationId = await resolvePosLocationId(restaurantId, device.locationId);
@@ -516,13 +519,17 @@ export async function listPosOrders({ restaurantId, user, deviceId, fingerprint,
     where: {
       restaurantId,
       ...(locationId ? { locationId } : { locationId: null }),
-      ...(recent ? { createdAt: { gte: since } } : { status: { in: OPEN_ORDER_STATUSES } })
+      ...(orderNumber ? { orderNumber: { contains: orderNumber, mode: "insensitive" } }
+        : recent ? { createdAt: { gte: since } } : { status: { in: OPEN_ORDER_STATUSES } })
     },
-    include: { customer: true, items: true, payment: true, restaurantOrderPayment: true, location: true },
+    include: {
+      customer: true, items: true, payment: true, location: true,
+      restaurantOrderPayment: { include: { refunds: { select: { amountCents: true, status: true } } } }
+    },
     orderBy: { createdAt: "desc" },
     take: 50
   });
-  return { orders, locationId, scope: recent ? "TODAY" : "OPEN" };
+  return { orders, locationId, scope: orderNumber ? "SEARCH" : recent ? "TODAY" : "OPEN" };
 }
 
 export async function touchDevice({ restaurantId, deviceId, fingerprint }) {
