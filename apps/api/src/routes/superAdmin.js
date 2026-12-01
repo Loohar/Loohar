@@ -8,6 +8,7 @@ import { requireAuth, requireRole } from "../middleware/auth.js";
 import { validate } from "../middleware/validate.js";
 import { provisionRestaurantTenant } from "../modules/platformBilling/platformBillingService.js";
 import { recordAudit } from "../services/auditService.js";
+import adminFinancialRoutes from "./adminFinancials.js";
 import { clearMfa } from "../services/mfaService.js";
 import { sendAccountSetupEmail } from "../services/accountAccessService.js";
 import { createAuthSession, revokeAllUserSessions, revokeRestaurantSessions } from "../services/authSessionService.js";
@@ -20,6 +21,7 @@ import { validatePublicSlug } from "../../../shared/reservedSlugs.js";
 
 const router = Router();
 router.use(requireAuth, requireRole("SUPER_ADMIN"));
+router.use("/financials", adminFinancialRoutes);
 
 const tenantInclude = {
   users: { select: { id: true, email: true, name: true, role: true, status: true, restaurantId: true, forcePasswordChange: true, temporaryPassword: true, passwordChangedAt: true, lastLoginAt: true, createdAt: true, updatedAt: true } },

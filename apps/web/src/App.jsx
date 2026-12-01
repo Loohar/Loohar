@@ -59,6 +59,7 @@ import {
   repeatPosCartLine,
   replacePosCartLineConfiguration
 } from "./apps/pos/cart.js";
+import AdminFinancials from "./apps/admin/AdminFinancials.jsx";
 import { cashTenderInputToCents, cashTenderSummary } from "./apps/pos/cashTender.js";
 import { filterPosMenuItems, preparePosMenuItems } from "./apps/pos/menuPerformance.js";
 import {
@@ -1356,6 +1357,7 @@ function platformNavigation(path, showAddBusiness) {
     active: item.id === "admin" ? path === "/admin" || path.includes("/audit") : path.startsWith(navHref(item.id))
   }));
   if (showAddBusiness) {
+    items.push({ id: "financials", label: "Financial Reports", icon: LayoutDashboard, href: "/admin/financials", active: path === "/admin/financials" });
     items.push({ id: "add-business", label: "Add Business", icon: Plus, href: "/admin/business/new", active: path === "/admin/business/new" });
   }
   return items;
@@ -15570,6 +15572,7 @@ export default function App() {
   const isSiteRoute = ((initialPath === "/sites" || initialPath.startsWith("/sites/")) && !isSiteAdminRoute) || isTenantHostPublicPath || isPathPublicSiteRoute;
   const orderRouteSlug = initialPath.startsWith("/order/") ? initialPath.split("/")[2] : null;
   const isAdminCreateRoute = initialPath === "/admin/business/new";
+  const isAdminFinancialsRoute = /^\/admin\/financials\/?$/.test(initialPath);
   const adminAuditMatch = initialPath.match(/^\/admin\/business\/([^/]+)\/audit\/?$/);
 
   useEffect(() => {
@@ -15907,6 +15910,8 @@ export default function App() {
     const canOpenAdmin = adminRoles.includes(user?.role) && !requiresPasswordChange(user);
     const adminContent = isAdminCreateRoute
       ? <AdminCreateBusinessPage apiOnline={apiOnline} token={token} />
+      : isAdminFinancialsRoute
+        ? <AdminFinancials apiOnline={apiOnline} token={token} />
       : adminAuditMatch
         ? <AdminAuditPage apiOnline={apiOnline} token={token} businessId={decodeURIComponent(adminAuditMatch[1])} />
         : <AdminApp apiOnline={apiOnline} token={token} onImpersonate={handleImpersonate} />;

@@ -4,34 +4,24 @@
 // request except the day being reported and an optional location filter. Advanced analytics stay in
 // buildOperationsReport.
 import { prisma } from "../config/prisma.js";
+import { isReportDay, localDay, localRange } from "./reportTime.js";
 
 const SETTLED_PAYMENT_STATUSES = ["PAID", "PARTIALLY_REFUNDED", "REFUNDED"];
 const IN_FLIGHT_PAYMENT_STATUSES = ["REQUIRES_PAYMENT_METHOD", "REQUIRES_CONFIRMATION", "PROCESSING", "AUTHORIZED"];
 
 function zonedDayRange(day, timezone) {
-  const base = day ? new Date(`${day}T12:00:00Z`) : new Date();
-  if (Number.isNaN(base.getTime())) {
+  if (day && !isReportDay(day)) {
     const error = new Error("Report day must be an ISO date such as 2026-09-18.");
     error.status = 400;
     error.code = "REPORT_DAY_INVALID";
     throw error;
   }
-  const formatter = new Intl.DateTimeFormat("en-CA", { timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit" });
-  const localDay = formatter.format(base);
-  // Find the UTC instants that bound the local calendar day by probing the offset at midday.
-  const offsetMinutes = (() => {
-    const probe = new Date(`${localDay}T12:00:00Z`);
-    const localised = new Date(probe.toLocaleString("en-US", { timeZone: timezone }));
-    const utc = new Date(probe.toLocaleString("en-US", { timeZone: "UTC" }));
-    return Math.round((utc.getTime() - localised.getTime()) / 60000);
-  })();
-  const from = new Date(new Date(`${localDay}T00:00:00Z`).getTime() + offsetMinutes * 60000);
-  const to = new Date(from.getTime() + 24 * 60 * 60 * 1000);
-  return { day: localDay, from, to, timezone };
+  const reportDay = day || localDay(new Date(), timezone);
+  return { day: reportDay, ...localRange(reportDay, reportDay, timezone), timezone };
 }
 
 // How the money was taken. Online card payments carry no POS source marker.
-function paymentMethod(payment) {
+export function paymentMethod(payment) {
   const source = typeof payment.quoteJson === "object" && payment.quoteJson ? String(payment.quoteJson.source || "") : "";
   if (payment.provider === "MANUAL") return source === "POS_CASH" ? "POS_CASH" : "MANUAL";
   if (source === "POS_TERMINAL") return "POS_CARD_PRESENT";

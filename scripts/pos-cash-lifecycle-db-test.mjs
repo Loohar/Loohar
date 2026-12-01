@@ -40,6 +40,7 @@ const mfa = await api("services/mfaService.js");
 const app = express();
 app.use(express.json({ limit: "1mb" }));
 app.use("/api/auth", (await api("routes/auth.js")).default);
+app.use("/api/admin", (await api("routes/superAdmin.js")).default);
 app.use("/api/restaurants", (await api("routes/pos.js")).default);
 app.use("/api/restaurants", (await api("routes/taxProfiles.js")).default);
 app.use("/api/restaurants", (await api("routes/restaurant.js")).default);
@@ -351,6 +352,9 @@ test("a rate change applies to new sales only; old sales and their refunds keep 
   assert.equal(changed.status, 200, `${changed.json.code || changed.json.error}`);
   const fresh = (await S.till.quote([["hundred"]])).json.quote;
   assert.deepEqual([fresh.taxCents, fresh.totalCents], [700, 10700]);
+  const atNewRate = await S.till.pay(fresh.id, 10700);
+  assert.equal(atNewRate.status, 201, `${atNewRate.json.code || atNewRate.json.error}`);
+  S.salesTotal += 10700;
   // A total shown before the change is settled at the rate it showed, or refused; never silently repriced.
   const stale = await S.till.pay(staleQuote.id, 3000);
   if (stale.status === 201) {
@@ -436,6 +440,96 @@ test("daily reporting agrees with the register", async () => {
   assert.equal(summary.sales.taxCents, snapshots._sum.taxCents, "reported tax equals the tax stored with each sale");
   assert.equal(summary.payments.taxCollectedCents, snapshots._sum.taxCents);
   assert.equal(summary.reconciliation.netCollectedCents, S.salesTotal - S.refundTotal);
+});
+
+test("the platform administrator report equals the underlying records", async () => {
+  const id = S.a.restaurant.id;
+  const get = (path, user = S.admin) => call("GET", `/api/admin/financials${path}`, { token: user?.token });
+  const response = await get(`/restaurants/${id}/report?group=hour`);
+  assert.equal(response.status, 200, response.json.error);
+  const report = response.json;
+  const payments = await prisma.restaurantOrderPayment.findMany({ where: { restaurantId: id, status: { in: ["PAID", "PARTIALLY_REFUNDED", "REFUNDED"] } } });
+  const refunds = await prisma.restaurantRefund.findMany({ where: { restaurantId: id, status: "SUCCEEDED" } });
+  const add = (rows, field) => rows.reduce((total, row) => total + row[field], 0);
+  const t = report.totals;
+  assert.deepEqual(
+    [t.saleCount, t.collectedCents, t.grossSalesCents, t.discountCents, t.taxCollectedCents, t.tipsCents, t.refundCount, t.refundedCents],
+    [payments.length, S.salesTotal, add(payments, "subtotalCents"), add(payments, "discountCents"), add(payments, "taxCents"), add(payments, "restaurantTipCents") + add(payments, "driverTipCents"), refunds.length, S.refundTotal]);
+  assert.deepEqual([t.cashSalesCents, t.cashRefundsCents, t.netCashCents, t.cardSalesCents, t.otherSalesCents, t.feeCents], [S.salesTotal, S.refundTotal, S.salesTotal - S.refundTotal, 0, 0, 0]);
+  // Net sales, net tax and refunded tips together account for every cent kept.
+  assert.equal(t.netSalesCents + t.netTaxCents + t.tipsCents - t.tipsRefundedCents, t.netCollectedCents);
+  for (const field of ["collectedCents", "netSalesCents", "netTaxCents", "refundedCents"]) {
+    assert.equal(add(report.series, field), t[field], `hourly ${field} adds up`);
+  }
+  assert.equal(add(report.tax.byRate, "taxCents"), t.taxCollectedCents);
+  assert.ok(report.tax.byRate.every((row) => row.testing), "testing tax is labelled");
+  assert.deepEqual(report.tax.byRate.map((row) => row.rateBps).sort(), [700, 800]);
+  assert.equal(add(report.employees, "collectedCents"), t.collectedCents);
+  assert.equal(add(report.employees, "refundsProcessedCents"), t.refundedCents);
+  assert.equal(report.employees.find((row) => row.userId === S.owner.id).collectedCents, S.secondTillSales);
+  const drawers = await prisma.cashDrawer.findMany({ where: { restaurantId: id } });
+  assert.equal(add(report.cash.drawers, "currentBalanceCents"), add(drawers, "currentBalanceCents"));
+  assert.equal(report.restaurant.testRestaurant, true);
+  assert.deepEqual(report.integrity, [], JSON.stringify(report.integrity));
+
+  const overview = (await get("/overview")).json;
+  const row = overview.restaurants.find((entry) => entry.id === id);
+  assert.deepEqual(row.totals, t, "the overview row equals the restaurant report");
+  const other = overview.restaurants.find((entry) => entry.id === S.b.restaurant.id);
+  assert.equal(other.totals.collectedCents, 0, "one restaurant's sales never appear under another");
+  assert.ok(overview.test.collectedCents >= t.collectedCents, "test restaurants are totalled apart");
+  assert.equal(overview.restaurants.filter((entry) => !entry.testRestaurant).reduce((total, entry) => total + entry.totals.collectedCents, 0), overview.commercial.collectedCents);
+  const empty = (await get(`/restaurants/${id}/report?from=2001-01-01&to=2001-01-31`)).json;
+  assert.deepEqual([empty.totals.saleCount, empty.totals.collectedCents, empty.series.length], [0, 0, 0]);
+});
+
+test("a record that disagrees is reported, not hidden", async () => {
+  const id = S.a.restaurant.id;
+  const sale = S.sales[1];
+  const original = await prisma.orderTaxSnapshot.findUnique({ where: { orderId: sale.orderId } });
+  await prisma.orderTaxSnapshot.update({ where: { orderId: sale.orderId }, data: { taxCents: original.taxCents + 1 } });
+  const ledger = await prisma.cashLedgerEntry.findFirst({ where: { orderId: S.sales[2].orderId, entryType: "SALE_CASH" } });
+  await prisma.cashLedgerEntry.update({ where: { id: ledger.id }, data: { amountCents: ledger.amountCents - 1 } });
+  try {
+    const report = (await call("GET", `/api/admin/financials/restaurants/${id}/report`, { token: S.admin.token })).json;
+    assert.deepEqual(report.integrity.map((finding) => [finding.code, finding.count]), [["TAX_RECORD_MISMATCH", 1], ["CASH_LEDGER_SALE_MISMATCH", 1]]);
+  } finally {
+    await prisma.orderTaxSnapshot.update({ where: { orderId: sale.orderId }, data: { taxCents: original.taxCents } });
+    await prisma.cashLedgerEntry.update({ where: { id: ledger.id }, data: { amountCents: ledger.amountCents } });
+  }
+});
+
+test("an old sale can be found, and exports are recorded", async () => {
+  const id = S.a.restaurant.id;
+  const base = `/api/admin/financials/restaurants/${id}/transactions`;
+  const sale = S.sales[4];
+  const order = await prisma.order.findUnique({ where: { id: sale.orderId } });
+  const byNumber = (await call("GET", `${base}?query=${encodeURIComponent(order.orderNumber)}`, { token: S.admin.token })).json;
+  assert.deepEqual([byNumber.total, byNumber.transactions[0].orderId, byNumber.transactions[0].totalCents], [1, sale.orderId, 2159]);
+  const byAmount = (await call("GET", `${base}?query=21.59`, { token: S.admin.token })).json;
+  assert.ok(byAmount.transactions.some((row) => row.orderId === sale.orderId));
+  const paged = (await call("GET", `${base}?pageSize=200`, { token: S.admin.token })).json;
+  assert.equal(paged.total, paged.transactions.length);
+  const wrongRestaurant = (await call("GET", `/api/admin/financials/restaurants/${S.b.restaurant.id}/transactions?query=${sale.orderId}`, { token: S.admin.token })).json;
+  assert.equal(wrongRestaurant.total, 0);
+  assert.equal((await call("GET", `/api/admin/financials/restaurants/${id}/report?locationId=${S.b.location.id}`, { token: S.admin.token })).status, 404);
+
+  const exported = await call("GET", `${base}/export`, { token: S.admin.token });
+  assert.equal(exported.status, 200, exported.json.error);
+  assert.equal(exported.json.rowCount, paged.total);
+  assert.equal(exported.json.csv.split("\r\n").length, paged.total + 1);
+  assert.equal(await prisma.auditLog.count({ where: { action: "admin.financials.exported", actorUserId: S.admin.id, restaurantId: id } }), 1);
+});
+
+test("restaurant staff and anonymous callers get no platform financial data", async () => {
+  const id = S.a.restaurant.id;
+  const paths = ["/overview", `/restaurants/${id}/report`, `/restaurants/${id}/transactions`, `/restaurants/${id}/transactions/export`];
+  for (const path of paths) {
+    for (const [label, user] of [["owner", S.owner], ["manager", S.manager], ["cashier", S.cashier], ["another restaurant", S.managerB]]) {
+      assert.equal((await call("GET", `/api/admin/financials${path}`, { token: user.token })).status, 403, `${label} ${path}`);
+    }
+    assert.equal((await call("GET", `/api/admin/financials${path}`)).status, 401, `anonymous ${path}`);
+  }
 });
 
 test("closing the drawer needs a real count and reports the true difference", async () => {
