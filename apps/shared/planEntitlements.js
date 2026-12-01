@@ -55,7 +55,7 @@ export const PLAN_USAGE_LIMITS = {
 // Owner and admin access is included with every plan (restaurants cannot create owner/admin accounts
 // themselves). Every employee login, including drivers, occupies a seat until it is deleted;
 // suspended accounts keep their seat.
-export const EMPLOYEE_SEAT_ROLES = ["RESTAURANT_MANAGER", "CASHIER", "KITCHEN_STAFF", "DRIVER"];
+export const EMPLOYEE_SEAT_ROLES = ["RESTAURANT_MANAGER", "CASHIER", "SERVER", "KITCHEN_STAFF", "DRIVER"];
 
 // Every active device that can open a POS session counts as a register (manager devices can take
 // orders and payments too); kitchen screens count separately and cannot open POS sessions.

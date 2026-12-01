@@ -68,6 +68,20 @@ const ROLE_PERMISSIONS = {
     POS_PERMISSION.OPEN_CASH_DRAWER,
     POS_PERMISSION.CLOSE_CASH_DRAWER
   ],
+  // Table service: takes orders and payment on a drawer someone else is responsible for. No drawer
+  // opening or counting, discounts, refunds, devices or reports.
+  SERVER: [
+    POS_PERMISSION.ACCESS,
+    POS_PERMISSION.CREATE_ORDER,
+    POS_PERMISSION.EDIT_ORDER,
+    POS_PERMISSION.HOLD_ORDER,
+    POS_PERMISSION.RECALL_ORDER,
+    POS_PERMISSION.SEND_TO_KITCHEN,
+    POS_PERMISSION.ACCEPT_CASH,
+    POS_PERMISSION.ACCEPT_CARD,
+    POS_PERMISSION.PRINT_RECEIPT,
+    POS_PERMISSION.MANAGE_SHIFTS
+  ],
   KITCHEN_STAFF: [],
   DRIVER: [],
   CUSTOMER: [],
@@ -78,7 +92,7 @@ const ORDER_TYPES = new Set(["PICKUP", "DELIVERY", "DINE_IN", "WALK_IN", "DRIVE_
 // Small orders still allow a generous tip; larger ones are capped at twice the subtotal.
 const POS_MINIMUM_TIP_CEILING_CENTS = 10_000;
 const ACTIVE_RESTAURANT_STATUSES = new Set(["ACTIVE"]);
-const POS_ROLES = new Set(["TENANT_OWNER", "RESTAURANT_OWNER", "RESTAURANT_ADMIN", "RESTAURANT_MANAGER", "CASHIER"]);
+const POS_ROLES = new Set(["TENANT_OWNER", "RESTAURANT_OWNER", "RESTAURANT_ADMIN", "RESTAURANT_MANAGER", "CASHIER", "SERVER"]);
 const PIN_MANAGEMENT_ROLES = new Set(["TENANT_OWNER", "RESTAURANT_OWNER", "RESTAURANT_ADMIN", "RESTAURANT_MANAGER"]);
 const POS_PIN_PATTERN = /^\d{4,8}$/;
 const POS_PIN_MAX_ATTEMPTS = 5;
@@ -2839,6 +2853,8 @@ export async function openShift({ restaurantId, user, body, deviceId = null }) {
       // A drawer already open on another shift is shared: the new shift joins it without
       // resetting the counted balance or starting a second session.
       joinsOpenDrawer = Boolean(openSession);
+      // Starting a drawer session sets the opening cash, so it needs its own permission.
+      if (!joinsOpenDrawer) await assertPosPermission(user, restaurantId, POS_PERMISSION.OPEN_CASH_DRAWER);
     }
     const created = await tx.employeeShift.create({
       data: {
@@ -2884,7 +2900,9 @@ export async function closeShift({ restaurantId, user, shiftId, body }) {
   await assertPosFeature(restaurantId, "PATCH");
   const shift = await prisma.employeeShift.findFirst({ where: { id: shiftId, restaurantId } });
   if (!shift) throw httpError("POS shift not found.", 404);
-  if (shift.employeeUserId !== user.id) await assertPosPermission(user, restaurantId, POS_PERMISSION.MANAGE_SHIFTS);
+  if (shift.employeeUserId !== user.id && !PIN_MANAGEMENT_ROLES.has(user.role)) {
+    throw httpError("Only a manager or owner can close another employee's shift.", 403, { code: "POS_SHIFT_NOT_YOURS" });
+  }
   // The closing figure is a physical count. It is never defaulted or derived from the system balance,
   // because a count that copies the expected amount can never show a shortage.
   const submittedCount = body?.closingCashCents;
@@ -2903,6 +2921,7 @@ export async function closeShift({ restaurantId, user, shiftId, body }) {
       ? await tx.employeeShift.findFirst({ where: { cashDrawerId: shift.cashDrawerId, status: "OPEN", NOT: { id: shift.id } }, orderBy: { openedAt: "asc" } })
       : null;
     const closesDrawer = Boolean(heldSession && !otherOpenShift);
+    if (closesDrawer) await assertPosPermission(user, restaurantId, POS_PERMISSION.CLOSE_CASH_DRAWER);
     if (closesDrawer && closingCashCents === null) {
       throw httpError("Count the drawer and enter the cash total to close this shift.", 400, { code: "POS_CLOSING_COUNT_REQUIRED" });
     }

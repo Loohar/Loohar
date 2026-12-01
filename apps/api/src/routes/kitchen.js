@@ -8,7 +8,7 @@ import { allowedLocationIdsForUser } from "../services/staffLocationAccess.js";
 import { emitKitchenUpdate, emitOrderUpdate, kitchenEligibleOrderItems, serializeKitchenOrder } from "../services/realtimeService.js";
 
 const router = Router();
-const kitchenRoles = ["KITCHEN_STAFF", "CASHIER", "RESTAURANT_MANAGER", "RESTAURANT_ADMIN", "RESTAURANT_OWNER", "TENANT_OWNER", "SUPER_ADMIN"];
+const kitchenRoles = ["KITCHEN_STAFF", "RESTAURANT_MANAGER", "RESTAURANT_ADMIN", "RESTAURANT_OWNER", "TENANT_OWNER", "SUPER_ADMIN"];
 const activeOrderStatuses = ["PENDING", "ACCEPTED", "PREPARING", "READY"];
 const kdsStatusToOrderStatus = {
   NEW: "PENDING",
