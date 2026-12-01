@@ -154,7 +154,8 @@ export function CashierPinScreen({ pin, setPin, error, lockedUntil, saving, onSu
   );
 }
 
-export function RegisterHomeScreen({ restaurant, device, shift, heldCount, openCount, recentCount, onNewOrder, onHeld, onOpen, onRecent, onReprint, onShift, onSettings, onManager, onLock, offline = false, pendingSyncCount = 0, syncing = false, reviewCount = 0, onOfflineReview = null }) {
+export function RegisterHomeScreen({ restaurant, device, shift, heldCount, openCount, recentCount, onNewOrder, onHeld, onOpen, onRecent, onReprint, onShift, onSettings, onManager, onLock, offline = false, pendingSyncCount = 0, syncing = false, reviewCount = 0, onOfflineReview = null, taxSetupMissing = false }) {
+  const shiftOpen = shift?.status === "OPEN";
   const actions = [
     { label: "New order", detail: "Start dine-in, takeout, delivery, or walk-in service.", icon: ShoppingBag, action: onNewOrder, primary: true },
     { label: "Held orders", detail: `${heldCount || 0} waiting`, icon: PauseCircle, action: onHeld, disabled: offline },
@@ -172,6 +173,8 @@ export function RegisterHomeScreen({ restaurant, device, shift, heldCount, openC
     <section className="pos-home-screen">
       <PosScreenHeader eyebrow={restaurant?.name || "Restaurant"} title="Register home" detail="Choose a task to continue." actions={<button className="button-muted" type="button" onClick={onLock}><LockKeyhole size={18} />Lock</button>} />
       {offline || pendingSyncCount > 0 ? <div className={`pos-home-operational-status ${offline ? "offline" : "syncing"}`} role="status"><strong>{offline ? "Offline" : syncing ? "Syncing" : "Pending Sync"}</strong><span>Pending Sync: {pendingSyncCount}</span>{reviewCount > 0 ? <span>Needs review: {reviewCount}</span> : null}</div> : null}
+      {taxSetupMissing ? <div className="pos-alert" role="alert"><strong>No sales can be taken yet.</strong> Tax is not set up for this location, so the register cannot total an order, including a cash order.</div> : null}
+      {!shiftOpen && !offline ? <div className="pos-menu-state stale" role="status">No shift is open. Choose Shift and open one before taking cash.</div> : null}
       <div className="pos-home-grid">
         {actions.map(({ label, detail, icon: Icon, action, primary, disabled }) => (
           <button className={`pos-home-action${primary ? " primary" : ""}`} type="button" onClick={action} disabled={disabled} key={label}>
@@ -480,7 +483,9 @@ export function PaymentSelectionScreen({
   setSelectedReaderId = () => {},
   terminalStatus = "",
   onCard = null,
-  onCancelCard = null
+  onCancelCard = null,
+  errorCode = "",
+  onRetryQuote = null
 }) {
   const [tender, setTender] = useState("CASH");
   const firstRenderReportedRef = useRef(false);
@@ -490,6 +495,8 @@ export function PaymentSelectionScreen({
     onFirstRender?.();
   }, [onFirstRender]);
   const quoteReady = Boolean(quote?.id);
+  // A refused total is final until something changes, so say so instead of looking busy.
+  const quoteFailed = !quoteReady && !saving && Boolean(error);
   const total = Number(quote?.totalCents || 0);
   const tenderedCents = cashTenderInputToCents(amountReceived) ?? 0;
   const cashTender = cashTenderSummary(total, tenderedCents);
@@ -511,7 +518,15 @@ export function PaymentSelectionScreen({
       ) : null}
       {error ? <div className="pos-alert" role="alert">{error}</div> : null}
       {offline ? <div className="pos-cash-connectivity" role="status"><span><WifiOff size={17} />Offline cash available</span><span>Card requires internet</span><span>Pending Sync: {pendingSyncCount}</span></div> : null}
-      {!quoteReady ? <div className="pos-menu-state refreshing" role="status">{offline ? "Preparing the signed cached total..." : "Preparing the server-verified total..."}</div> : null}
+      {!quoteReady && !quoteFailed ? <div className="pos-menu-state refreshing" role="status">{offline ? "Preparing the signed cached total..." : "Preparing the server-verified total..."}</div> : null}
+      {quoteFailed ? (
+        <div className="pos-menu-state denied pos-quote-failed" role="status">
+          <span>{errorCode === "POS_TAX_CONFIGURATION_REQUIRED"
+            ? "No payment can be taken, including cash, until the restaurant owner finishes tax setup for this location."
+            : "This order has no total yet, so no payment can be taken."}</span>
+          {onRetryQuote ? <button className="button-muted" type="button" onClick={onRetryQuote}>Try again</button> : null}
+        </div>
+      ) : null}
       <div className="pos-cash-totals" aria-label="Cash payment totals">
         <div><span>Order total</span><strong>{quoteReady ? money(total) : "..."}</strong></div>
         <div><span>Amount paid</span><strong>{money(0)}</strong></div>

@@ -77,14 +77,23 @@ function finiteCoordinate(value, min, max) {
   return Number.isFinite(number) && number >= min && number <= max ? number : null;
 }
 
+// Sign-up accepts a state typed as a name or a code. Tax providers match on the two-letter code.
+const US_STATE_CODES = Object.freeze(Object.fromEntries(`ALABAMA:AL,ALASKA:AK,ARIZONA:AZ,ARKANSAS:AR,CALIFORNIA:CA,COLORADO:CO,CONNECTICUT:CT,DELAWARE:DE,DISTRICT OF COLUMBIA:DC,FLORIDA:FL,GEORGIA:GA,HAWAII:HI,IDAHO:ID,ILLINOIS:IL,INDIANA:IN,IOWA:IA,KANSAS:KS,KENTUCKY:KY,LOUISIANA:LA,MAINE:ME,MARYLAND:MD,MASSACHUSETTS:MA,MICHIGAN:MI,MINNESOTA:MN,MISSISSIPPI:MS,MISSOURI:MO,MONTANA:MT,NEBRASKA:NE,NEVADA:NV,NEW HAMPSHIRE:NH,NEW JERSEY:NJ,NEW MEXICO:NM,NEW YORK:NY,NORTH CAROLINA:NC,NORTH DAKOTA:ND,OHIO:OH,OKLAHOMA:OK,OREGON:OR,PENNSYLVANIA:PA,RHODE ISLAND:RI,SOUTH CAROLINA:SC,SOUTH DAKOTA:SD,TENNESSEE:TN,TEXAS:TX,UTAH:UT,VERMONT:VT,VIRGINIA:VA,WASHINGTON:WA,WEST VIRGINIA:WV,WISCONSIN:WI,WYOMING:WY`.split(",").map((pair) => pair.split(":"))));
+
+function stateProvinceCode(value, country) {
+  const state = upper(value, 80);
+  if (!["US", "USA"].includes(country)) return state;
+  return Object.hasOwn(US_STATE_CODES, state) ? US_STATE_CODES[state] : state;
+}
+
 export function normalizeBusinessAddress(location = {}) {
   const settings = object(location.settingsJson);
   const addressLine1 = text(location.address ?? settings.addressLine1, 300);
   const addressLine2 = text(settings.address2 ?? settings.addressLine2, 300);
   const city = text(settings.city, 120);
-  const stateProvince = upper(settings.stateProvince ?? settings.state, 80);
   const postalCode = upper(settings.postalCode ?? settings.zip, 24);
   const country = upper(settings.country, 8);
+  const stateProvince = stateProvinceCode(settings.stateProvince ?? settings.state, country);
   const latitude = finiteCoordinate(settings.latitude ?? location.latitude, -90, 90);
   const longitude = finiteCoordinate(settings.longitude ?? location.longitude, -180, 180);
   const normalizedAddress = [
@@ -975,13 +984,13 @@ export class TemporaryTestTaxProvider extends TaxProvider {
     this.env = env;
   }
 
-  async getTaxConfiguration({ restaurantId, locationId, address, effectiveAt = new Date(), requestedBy }) {
+  async getTaxConfiguration({ restaurantId, locationId, address, effectiveAt = new Date(), requestedBy, taxRateBps: locationRateBps = null }) {
     if (!temporaryTestTaxAllowedForRestaurantId(restaurantId, this.env)) {
       throw new TaxServiceError("The temporary testing tax is not authorized for this restaurant.", { status: 403, code: "TAX_TEST_PROVIDER_NOT_ALLOWED" });
     }
-    const taxRateBps = temporaryTestTaxRateBps(this.env);
+    const taxRateBps = temporaryTestTaxRateBps(this.env, locationRateBps);
     if (taxRateBps === null) {
-      throw new TaxServiceError("LOOHAR_TEST_TAX_RATE_BPS must be a whole number from 0 to 2000.", { status: 503, code: "TAX_PROVIDER_NOT_CONFIGURED" });
+      throw new TaxServiceError("The testing tax rate must be a whole number of basis points from 0 to 2000.", { status: 503, code: "TAX_PROVIDER_NOT_CONFIGURED" });
     }
     const validation = validateBusinessAddress(address);
     if (!validation.valid) {

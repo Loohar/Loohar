@@ -438,7 +438,7 @@ export async function createManualVerifiedTaxProfile({ restaurantId, locationId,
   return profileShape(profile);
 }
 
-export async function createTemporaryTestTaxProfile({ restaurantId, locationId, actorUserId }) {
+export async function createTemporaryTestTaxProfile({ restaurantId, locationId, actorUserId, taxRateBps = null }) {
   await assertTemporaryTestTaxAllowed(restaurantId);
   const location = await locationForTenant({ restaurantId, locationId });
   const address = normalizeBusinessAddress(location);
@@ -447,7 +447,8 @@ export async function createTemporaryTestTaxProfile({ restaurantId, locationId, 
     locationId,
     address,
     effectiveAt: new Date(),
-    requestedBy: actorUserId
+    requestedBy: actorUserId,
+    taxRateBps
   });
   const { profile } = await createCandidateProfile({ restaurantId, locationId, configuration, actorUserId });
   await updateLocationTaxState({
