@@ -1,12 +1,13 @@
 import "dotenv/config";
 import bcrypt from "bcrypt";
 import { PrismaClient } from "@prisma/client";
+import { assertLocalSeedTarget } from "./seed-guard.js";
 
+assertLocalSeedTarget();
 const prisma = new PrismaClient();
 
 const passwords = {
   admin: "Admin123!",
-  looharSuperAdmin: "Welcome12!",
   looharOwner: "Welcome2026!",
   owner: "Owner123!",
   staff: "Staff123!",
@@ -608,38 +609,6 @@ async function main() {
     }
   });
 
-  const looharSuperAdminHasPermanentPassword = await hasPermanentPassword("subash.sunar@loohar.com");
-  const looharSuperAdmin = await prisma.user.upsert({
-    where: { email: "subash.sunar@loohar.com" },
-    update: {
-      name: "Subash Sunar",
-      role: "SUPER_ADMIN",
-      status: "ACTIVE",
-      restaurantId: null,
-      mfaEnabled: false,
-      mfaSetupStatus: "NOT_CONFIGURED",
-      mfaSecret: null,
-      mfaVerifiedAt: null,
-      ...(looharSuperAdminHasPermanentPassword ? {} : {
-        passwordHash: await hash(passwords.looharSuperAdmin),
-        forcePasswordChange: true,
-        temporaryPassword: true
-      })
-    },
-    create: {
-      email: "subash.sunar@loohar.com",
-      name: "Subash Sunar",
-      passwordHash: await hash(passwords.looharSuperAdmin),
-      role: "SUPER_ADMIN",
-      status: "ACTIVE",
-      forcePasswordChange: true,
-      temporaryPassword: true,
-      mfaEnabled: false,
-      mfaSetupStatus: "NOT_CONFIGURED"
-    }
-  });
-  await prisma.restaurantStaff.deleteMany({ where: { userId: looharSuperAdmin.id } });
-
   const demo = await seedRestaurant({
     planId: professional.id,
     couponCode: "BISTRO10",
@@ -1148,7 +1117,6 @@ async function main() {
     seededAccounts: {
       superAdmin: "admin@platform.local",
       restaurantOwner: "owner@demobistro.local",
-      looharSuperAdmin: "subash.sunar@loohar.com",
       looharOwner: "rowner@loohar.com",
       manager: "manager@demobistro.local",
       cashier: "cashier@demobistro.local",
