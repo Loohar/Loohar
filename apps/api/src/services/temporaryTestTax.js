@@ -12,7 +12,8 @@ export const TEMPORARY_TEST_TAX_SOURCE = "TEMPORARY_TEST_TAX_NOT_FOR_COMMERCIAL_
 export const TEMPORARY_TEST_TAX_NOTICE = "TEST TAX RATE - not for real sales";
 export const TEMPORARY_TEST_TAX_CLASSIFICATIONS = Object.freeze(["INTERNAL_DEVELOPMENT", "DEMO"]);
 export const TEMPORARY_TEST_TAX_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
-const DEFAULT_RATE_BPS = 900;
+const DEFAULT_RATE_BPS = 800;
+const MAX_RATE_BPS = 2000;
 
 export function temporaryTestTaxEnabled(env = process.env) {
   return env.LOOHAR_TEST_TAX_ENABLED === "true";
@@ -28,11 +29,16 @@ export function temporaryTestTaxAllowedForRestaurant(restaurant, env = process.e
     && TEMPORARY_TEST_TAX_CLASSIFICATIONS.includes(restaurant?.tenantClassification);
 }
 
-export function temporaryTestTaxRateBps(env = process.env) {
+function allowedRate(rate) {
+  return Number.isSafeInteger(rate) && rate >= 0 && rate <= MAX_RATE_BPS ? rate : null;
+}
+
+// A rate chosen for one location wins over the server default. Returns null for a rate outside the
+// allowed range, so a bad value is refused instead of being replaced by another rate.
+export function temporaryTestTaxRateBps(env = process.env, locationRateBps = null) {
+  if (locationRateBps !== null && locationRateBps !== undefined) return allowedRate(locationRateBps);
   const configured = String(env.LOOHAR_TEST_TAX_RATE_BPS ?? "").trim();
-  if (!configured) return DEFAULT_RATE_BPS;
-  const rate = Number(configured);
-  return Number.isSafeInteger(rate) && rate >= 0 && rate <= 2000 ? rate : null;
+  return configured ? allowedRate(Number(configured)) : DEFAULT_RATE_BPS;
 }
 
 export function temporaryTestTaxNotice(provider) {

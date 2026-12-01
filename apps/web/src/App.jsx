@@ -10350,6 +10350,7 @@ function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, user, re
           restaurant={restaurantForPos}
           device={activeDevice}
           shift={activeShift}
+          taxSetupMissing={Boolean(!offlineMode && activeDevice?.locationId && config && !config.taxConfiguration)}
           heldCount={heldOrders.length}
           openCount={openOrders.length}
           recentCount={recentOrders.length}
@@ -10468,6 +10469,8 @@ function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, user, re
           setAmountReceived={setAmountReceived}
           saving={savingAction}
           error={error?.message || (typeof error === "string" ? error : "")}
+          errorCode={error?.payload?.code || ""}
+          onRetryQuote={() => void calculateQuote()}
           onBack={() => dispatchWorkflow({ type: POS_EVENT.EDIT_ORDER })}
           onCash={acceptCashPayment}
           onFirstRender={reportPaymentSelectionRender}

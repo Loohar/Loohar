@@ -80,7 +80,7 @@ async function makeUser(role, restaurantId, label) {
   return { ...user, token };
 }
 
-const PRICES = { hundred: 10000, twentyFive: 2500, nineteen: 1999, fifty: 5000, free: 0 };
+const PRICES = { hundred: 10000, twentyFive: 2500, nineteen: 1999, fifty: 5000, ten: 1000, seventyFive: 7500, free: 0 };
 
 async function makeRestaurant(label, classification) {
   const restaurant = await prisma.restaurant.create({
@@ -100,8 +100,8 @@ async function makeRestaurant(label, classification) {
 
 const taxPath = (r, suffix) => `/api/restaurants/${r.restaurant.id}/locations/${r.location.id}/tax-profile/${suffix}`;
 
-async function activateTestTax(r, admin) {
-  const created = await call("POST", taxPath(r, "temporary-test"), { token: admin.token });
+async function activateTestTax(r, admin, body = {}) {
+  const created = await call("POST", taxPath(r, "temporary-test"), { token: admin.token, body });
   if (created.status !== 201) return created;
   return call("POST", taxPath(r, "acknowledge"), { token: admin.token, body: { profileId: created.json.profile.id, configurationVersion: created.json.profile.configurationVersion, confirmed: true } });
 }
@@ -182,19 +182,23 @@ test("only a platform administrator can create the testing tax, and never for a 
   for (const r of [S.a, S.b]) {
     const active = await activateTestTax(r, S.admin);
     assert.equal(active.status, 200, `activate: ${active.json.code || active.json.error}`);
-    assert.equal(active.json.profile.taxRateBps, 900);
+    assert.equal(active.json.profile.taxRateBps, 800, "8% unless a rate is chosen");
     assert.equal(active.json.profile.provider, "LOOHAR_TEMPORARY_TEST");
     assert.ok(active.json.profile.expiresAt, "the testing rate always expires");
   }
 });
 
+// The owner's required cases at the 8% testing rate. The $100.00 sale stays first: the refund tests use it.
 const CASES = [
-  { name: "case 1: $100.00", lines: [["hundred"]], subtotal: 10000, tax: 900, total: 10900, tender: 12000, change: 1100 },
-  { name: "case 2: $25.00", lines: [["twentyFive"]], subtotal: 2500, tax: 225, total: 2725, tender: 3000, change: 275 },
-  { name: "case 3: $19.99", lines: [["nineteen"]], subtotal: 1999, tax: 180, total: 2179, tender: 2500, change: 321 },
-  { name: "case 4: $50.00 with $5.00 tip", lines: [["fifty"]], extra: { tipCents: 500 }, subtotal: 5000, tax: 450, total: 5950, tender: 6000, change: 50 },
-  { name: "case 5: $100.00 less $10.00 discount", lines: [["hundred"]], extra: { discountCents: 1000 }, subtotal: 10000, tax: 810, total: 9810, tender: 10000, change: 190 },
-  { name: "exact cash, several items and quantities", lines: [["twentyFive", 2], ["nineteen", 1]], subtotal: 6999, tax: 630, total: 7629, tender: 7629, change: 0 }
+  { name: "$100.00", lines: [["hundred"]], subtotal: 10000, tax: 800, total: 10800, tender: 12000, change: 1200 },
+  { name: "$10.00", lines: [["ten"]], subtotal: 1000, tax: 80, total: 1080, tender: 2000, change: 920 },
+  { name: "$25.00", lines: [["twentyFive"]], subtotal: 2500, tax: 200, total: 2700, tender: 3000, change: 300 },
+  { name: "$50.00", lines: [["fifty"]], subtotal: 5000, tax: 400, total: 5400, tender: 6000, change: 600 },
+  { name: "$19.99 rounds tax up", lines: [["nineteen"]], subtotal: 1999, tax: 160, total: 2159, tender: 2500, change: 341 },
+  { name: "$75.00", lines: [["seventyFive"]], subtotal: 7500, tax: 600, total: 8100, tender: 10000, change: 1900 },
+  { name: "$50.00 with a $5.00 tip", lines: [["fifty"]], extra: { tipCents: 500 }, subtotal: 5000, tax: 400, total: 5900, tender: 6000, change: 100 },
+  { name: "$100.00 less a $10.00 discount", lines: [["hundred"]], extra: { discountCents: 1000 }, subtotal: 10000, tax: 720, total: 9720, tender: 10000, change: 280 },
+  { name: "exact cash, several items and quantities", lines: [["twentyFive", 2], ["nineteen", 1]], subtotal: 6999, tax: 560, total: 7559, tender: 7559, change: 0 }
 ];
 
 test("the required cash cases calculate, settle and record correctly", async () => {
@@ -214,7 +218,7 @@ test("the required cash cases calculate, settle and record correctly", async () 
     const order = await prisma.order.findUnique({ where: { id: paid.json.order.id }, include: { payment: true, restaurantOrderPayment: true, taxSnapshot: true } });
     assert.deepEqual(
       [order.taxCents, order.totalCents, order.payment.status, order.payment.amountCents, order.restaurantOrderPayment.status, order.taxSnapshot.taxRateBps, order.taxSnapshot.taxCents, order.taxSnapshot.provider],
-      [c.tax, c.total, "PAID", c.total, "PAID", 900, c.tax, "LOOHAR_TEMPORARY_TEST"], `${c.name}: stored records`);
+      [c.tax, c.total, "PAID", c.total, "PAID", 800, c.tax, "LOOHAR_TEMPORARY_TEST"], `${c.name}: stored records`);
     assert.ok(order.taxSnapshot.createdAt);
     S.sales.push({ ...c, quoteId: quote.id, orderId: order.id });
   }
@@ -223,14 +227,14 @@ test("the required cash cases calculate, settle and record correctly", async () 
 
 test("client-supplied tax and totals are ignored", async () => {
   const quoted = await S.till.quote([["hundred"]], { taxCents: 0, totalCents: 1, taxRateBps: 0 });
-  assert.deepEqual([quoted.json.quote.taxCents, quoted.json.quote.totalCents], [900, 10900]);
+  assert.deepEqual([quoted.json.quote.taxCents, quoted.json.quote.totalCents], [800, 10800]);
 });
 
 test("receipts mark the testing rate", async () => {
   const receipt = await call("GET", `/api/restaurants/${S.a.restaurant.id}/orders/${S.sales[0].orderId}/receipt`, { token: S.manager.token });
   assert.equal(receipt.status, 200, `receipt ${receipt.json.error}`);
   const document = receipt.json.receipt?.text ? receipt.json.receipt : receipt.json;
-  assert.ok(document.text.totals.some(([label, value]) => label === "Tax (TEST RATE)" && value === "$9.00"), JSON.stringify(document.text.totals));
+  assert.ok(document.text.totals.some(([label, value]) => label === "Tax (TEST RATE)" && value === "$8.00"), JSON.stringify(document.text.totals));
   assert.match(document.text.notice, /TEST TAX RATE/);
 });
 
@@ -238,7 +242,7 @@ test("insufficient, negative and fractional tenders are rejected and record noth
   const quote = (await S.till.quote([["hundred"]])).json.quote;
   const beforeCounts = await counts(S.a.restaurant.id);
   const drawerBefore = (await S.till.drawer()).currentBalanceCents;
-  for (const [tender, code] of [[10899, "POS_CASH_TENDER_INSUFFICIENT"], [0, "POS_CASH_TENDER_INSUFFICIENT"], [-100, "POS_CASH_TENDER_INVALID"], [10900.5, "POS_CASH_TENDER_INVALID"], [1e300, "POS_CASH_TENDER_INVALID"]]) {
+  for (const [tender, code] of [[10799, "POS_CASH_TENDER_INSUFFICIENT"], [0, "POS_CASH_TENDER_INSUFFICIENT"], [-100, "POS_CASH_TENDER_INVALID"], [10800.5, "POS_CASH_TENDER_INVALID"], [1e300, "POS_CASH_TENDER_INVALID"]]) {
     const attempt = await S.till.pay(quote.id, tender);
     assert.equal(attempt.status, 400, `tender ${tender}: ${attempt.status}`);
     assert.equal(attempt.json.code, code, `tender ${tender}`);
@@ -263,8 +267,8 @@ test("resubmitting and double-tapping one sale charges it once", async () => {
   const afterCounts = await counts(S.a.restaurant.id);
   assert.equal(afterCounts.orders - beforeCounts.orders, 1);
   assert.equal(afterCounts.ledger - beforeCounts.ledger, 1);
-  assert.equal((await S.till.drawer()).currentBalanceCents - drawerBefore, 2725);
-  S.salesTotal += 2725;
+  assert.equal((await S.till.drawer()).currentBalanceCents - drawerBefore, 2700);
+  S.salesTotal += 2700;
 });
 
 test("separate sales paid at the same moment all succeed and add up", async () => {
@@ -274,8 +278,8 @@ test("separate sales paid at the same moment all succeed and add up", async () =
   const results = await Promise.all(quotes.map((quote) => S.till.pay(quote.id, 3000)));
   assert.deepEqual(results.map((r) => r.status), Array(6).fill(201), results.map((r) => `${r.status} ${r.json.code || r.json.error || ""}`).join(", "));
   assert.equal(new Set(results.map((r) => r.json.order.orderNumber)).size, 6, "order numbers are unique");
-  assert.equal((await S.till.drawer()).currentBalanceCents - drawerBefore, 6 * 2725);
-  S.salesTotal += 6 * 2725;
+  assert.equal((await S.till.drawer()).currentBalanceCents - drawerBefore, 6 * 2700);
+  S.salesTotal += 6 * 2700;
 });
 
 test("cash refunds need permission, a reason and a key, and keep the original sale", async () => {
@@ -289,7 +293,7 @@ test("cash refunds need permission, a reason and a key, and keep the original sa
   assert.equal((await S.till.refund(sale.orderId, 0)).json.code, "POS_CASH_REFUND_AMOUNT_INVALID");
   assert.equal((await S.till.refund(sale.orderId, 10.5)).json.code, "POS_CASH_REFUND_AMOUNT_INVALID");
   assert.equal((await S.till.post("/payments/cash/refund", { orderId: sale.orderId, amountCents: 100, reason: "no key" })).json.code, "REFUND_IDEMPOTENCY_KEY_REQUIRED");
-  assert.equal((await S.till.refund(sale.orderId, 10901)).json.code, "POS_CASH_REFUND_EXCEEDS_BALANCE");
+  assert.equal((await S.till.refund(sale.orderId, 10801)).json.code, "POS_CASH_REFUND_EXCEEDS_BALANCE");
   assert.equal((await counts(S.a.restaurant.id)).refunds, 0);
 
   const original = await prisma.restaurantOrderPayment.findUnique({ where: { orderId: sale.orderId } });
@@ -297,7 +301,7 @@ test("cash refunds need permission, a reason and a key, and keep the original sa
   const key = randomBytes(16).toString("hex");
   const partial = await S.till.refund(sale.orderId, 1000, "Guest returned an item", key);
   assert.equal(partial.status, 201, `${partial.json.code} ${partial.json.error}`);
-  assert.deepEqual([partial.json.paymentStatus, partial.json.remainingCents, partial.json.refundTaxShareCents], ["PARTIALLY_REFUNDED", 9900, 83]);
+  assert.deepEqual([partial.json.paymentStatus, partial.json.remainingCents, partial.json.refundTaxShareCents], ["PARTIALLY_REFUNDED", 9800, 74]);
 
   const replay = await S.till.refund(sale.orderId, 1000, "Guest returned an item", key);
   assert.deepEqual([replay.status, replay.json.refund.id], [200, partial.json.refund.id]);
@@ -307,7 +311,7 @@ test("cash refunds need permission, a reason and a key, and keep the original sa
   const racing = await Promise.all(Array.from({ length: 4 }, () => S.till.refund(sale.orderId, 4000)));
   assert.equal(racing.filter((r) => r.status === 201).length, 2, racing.map((r) => `${r.status} ${r.json.code}`).join(", "));
   assert.ok(racing.every((r) => r.status === 201 || r.status === 409));
-  const rest = await S.till.refund(sale.orderId, 1900);
+  const rest = await S.till.refund(sale.orderId, 1800);
   assert.deepEqual([rest.status, rest.json.paymentStatus, rest.json.remainingCents], [201, "REFUNDED", 0]);
   assert.equal((await S.till.refund(sale.orderId, 1)).status, 409);
 
@@ -315,13 +319,82 @@ test("cash refunds need permission, a reason and a key, and keep the original sa
   assert.deepEqual(
     [after.totalCents, after.taxCents, after.subtotalCents, after.paidAt.toISOString()],
     [original.totalCents, original.taxCents, original.subtotalCents, original.paidAt.toISOString()], "the original sale is unchanged");
-  assert.equal(after.refunds.reduce((sum, refund) => sum + refund.amountCents, 0), 10900);
+  assert.equal(after.refunds.reduce((sum, refund) => sum + refund.amountCents, 0), 10800);
   assert.equal((await prisma.payment.findUnique({ where: { orderId: sale.orderId } })).status, "REFUNDED");
   const audits = await prisma.auditLog.findMany({ where: { restaurantId: S.a.restaurant.id, action: "pos.cash.refunded" }, orderBy: { createdAt: "asc" } });
   assert.equal(audits.length, 4);
-  assert.equal(audits.reduce((sum, row) => sum + row.metadataJson.refundTaxShareCents, 0), 900, "tax shares add up to the tax collected");
-  assert.ok(audits.every((row) => row.actorUserId === S.manager.id && row.metadataJson.reason && row.metadataJson.originalTotalCents === 10900));
-  S.refundTotal = 10900;
+  assert.equal(audits.reduce((sum, row) => sum + row.metadataJson.refundTaxShareCents, 0), 800, "tax shares add up to the tax collected");
+  assert.ok(audits.every((row) => row.actorUserId === S.manager.id && row.metadataJson.reason && row.metadataJson.originalTotalCents === 10800));
+  S.refundTotal = 10800;
+});
+
+test("priced modifiers are added on the server before tax", async () => {
+  const item = S.a.items.ten;
+  const group = await prisma.menuItemOptionGroup.create({ data: { menuItemId: item.id, name: "Extras", minSelect: 0, maxSelect: 2 } });
+  const cheese = await prisma.menuItemOption.create({ data: { menuItemId: item.id, optionGroupId: group.id, name: "Cheese", priceCents: 150 } });
+  const quoted = await S.till.quote([], { lineItems: [{ menuItemId: item.id, quantity: 2, modifierSelections: [{ modifierGroupId: group.id, modifierOptionId: cheese.id }] }] });
+  assert.equal(quoted.status, 201, `${quoted.json.code || quoted.json.error}`);
+  assert.deepEqual([quoted.json.quote.subtotalCents, quoted.json.quote.taxCents, quoted.json.quote.totalCents], [2300, 184, 2484]);
+  const paid = await S.till.pay(quoted.json.quote.id, 2500);
+  assert.deepEqual([paid.status, paid.json.changeDueCents], [201, 16]);
+  S.salesTotal += 2484;
+});
+
+test("a rate change applies to new sales only; old sales and their refunds keep the original tax", async () => {
+  for (const taxRateBps of [-1, 2001, 8.5, "800"]) {
+    const refused = await call("POST", taxPath(S.a, "temporary-test"), { token: S.admin.token, body: { taxRateBps } });
+    assert.equal(refused.status, 400, `rate ${taxRateBps}: ${refused.status}`);
+  }
+  assert.equal((await call("POST", taxPath(S.a, "temporary-test"), { token: S.owner.token, body: { taxRateBps: 0 } })).status, 403, "an owner cannot set the rate");
+  const staleQuote = (await S.till.quote([["twentyFive"]])).json.quote;
+  const changed = await activateTestTax(S.a, S.admin, { taxRateBps: 700 });
+  assert.equal(changed.status, 200, `${changed.json.code || changed.json.error}`);
+  const fresh = (await S.till.quote([["hundred"]])).json.quote;
+  assert.deepEqual([fresh.taxCents, fresh.totalCents], [700, 10700]);
+  // A total shown before the change is settled at the rate it showed, or refused; never silently repriced.
+  const stale = await S.till.pay(staleQuote.id, 3000);
+  if (stale.status === 201) {
+    assert.equal(stale.json.order.totalCents, 2700);
+    S.salesTotal += 2700;
+  } else assert.equal(stale.status, 409, `${stale.status} ${stale.json.code}`);
+
+  const old = S.sales.find((sale) => sale.name === "$75.00");
+  const snapshot = await prisma.orderTaxSnapshot.findFirst({ where: { orderId: old.orderId } });
+  assert.deepEqual([snapshot.taxRateBps, snapshot.taxCents], [800, 600]);
+  const refund = await S.till.refund(old.orderId, 4050, "Half the meal was returned");
+  assert.deepEqual([refund.status, refund.json.refundTaxShareCents], [201, 300], "the refund carries the tax charged at the time");
+  S.extraRefunds = 4050;
+  assert.equal((await activateTestTax(S.a, S.admin)).status, 200, "back to 8%");
+  assert.equal((await S.till.quote([["hundred"]])).json.quote.taxCents, 800);
+});
+
+test("two registers taking cash at the same moment keep separate drawers that add up", async () => {
+  const second = await openRegister(S.a, S.owner, "till-a-two", 10000);
+  const quotesFor = async (till) => { const list = []; for (let i = 0; i < 4; i += 1) list.push((await till.quote([["ten"]])).json.quote); return list; };
+  const [firstQuotes, secondQuotes] = [await quotesFor(S.till), await quotesFor(second)];
+  const before = (await S.till.drawer()).currentBalanceCents;
+  const results = await Promise.all([...firstQuotes.map((q) => S.till.pay(q.id, 2000)), ...secondQuotes.map((q) => second.pay(q.id, 2000))]);
+  assert.deepEqual(results.map((r) => r.status), Array(8).fill(201), results.map((r) => `${r.status} ${r.json.code || ""}`).join(", "));
+  assert.equal(new Set(results.map((r) => r.json.order.orderNumber)).size, 8);
+  assert.equal((await S.till.drawer()).currentBalanceCents - before, 4 * 1080);
+  assert.equal((await second.drawer()).currentBalanceCents, 10000 + 4 * 1080);
+  S.salesTotal += 8 * 1080;
+  S.secondTillSales = 4 * 1080;
+  const closed = await second.post(`/shifts/${second.shift.id}/clock-out`, { closingCashCents: 10000 + 4 * 1080 });
+  assert.deepEqual([closed.status, closed.json.shift.discrepancyCents], [200, 0], closed.json.error);
+});
+
+test("a sale survives a server restart between the total and the payment", async () => {
+  const quote = (await S.till.quote([["twentyFive"]])).json.quote;
+  await new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); });
+  server = app.listen(0, "127.0.0.1");
+  await new Promise((resolve) => server.once("listening", resolve));
+  base = `http://127.0.0.1:${server.address().port}`;
+  const paid = await S.till.pay(quote.id, 2700);
+  assert.deepEqual([paid.status, paid.json.changeDueCents], [201, 0]);
+  const again = await S.till.pay(quote.id, 2700);
+  assert.equal(again.json.order.id, paid.json.order.id);
+  S.salesTotal += 2700;
 });
 
 test("another restaurant cannot refund or read this sale", async () => {
@@ -356,8 +429,12 @@ test("daily reporting agrees with the register", async () => {
   const report = await call("GET", `/api/restaurants/${S.a.restaurant.id}/reporting/daily`, { token: S.manager.token });
   assert.equal(report.status, 200, report.json.error);
   const summary = report.json.report || report.json.summary || report.json;
+  S.refundTotal += S.extraRefunds;
   assert.equal(summary.payments.collectedCents, S.salesTotal);
   assert.equal(summary.refunds.amountCents, S.refundTotal);
+  const snapshots = await prisma.orderTaxSnapshot.aggregate({ where: { restaurantId: S.a.restaurant.id }, _sum: { taxCents: true } });
+  assert.equal(summary.sales.taxCents, snapshots._sum.taxCents, "reported tax equals the tax stored with each sale");
+  assert.equal(summary.payments.taxCollectedCents, snapshots._sum.taxCents);
   assert.equal(summary.reconciliation.netCollectedCents, S.salesTotal - S.refundTotal);
 });
 
@@ -370,7 +447,7 @@ test("closing the drawer needs a real count and reports the true difference", as
   assert.equal(shared.status, 200, `leaving a shared drawer needs no count: ${shared.json.code}`);
   assert.equal(shared.json.shift.discrepancyCents, null);
 
-  const expected = 20000 + S.salesTotal - S.refundTotal;
+  const expected = 20000 + S.salesTotal - S.secondTillSales - S.refundTotal;
   for (const body of [{}, { closingCashCents: null }, { closingCashCents: -1 }, { closingCashCents: "1000" }]) {
     const refused = await S.till.post(`/shifts/${S.till.shift.id}/clock-out`, body);
     assert.equal(refused.status, 400, `${JSON.stringify(body)} -> ${refused.status}`);
@@ -390,6 +467,6 @@ test("the next drawer session starts clean", async () => {
   assert.ok(next.status < 300, next.json.code);
   const quote = (await S.till.quote([["hundred"]])).json.quote;
   assert.equal((await S.till.pay(quote.id, 11000)).status, 201);
-  const closed = await S.till.post(`/shifts/${next.json.shift.id}/clock-out`, { closingCashCents: 25900 });
-  assert.deepEqual([closed.json.shift.expectedCashCents, closed.json.shift.discrepancyCents], [25900, 0]);
+  const closed = await S.till.post(`/shifts/${next.json.shift.id}/clock-out`, { closingCashCents: 25800 });
+  assert.deepEqual([closed.json.shift.expectedCashCents, closed.json.shift.discrepancyCents], [25800, 0]);
 });

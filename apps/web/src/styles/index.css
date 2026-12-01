@@ -920,6 +920,10 @@ textarea {
     @apply border-rose-200 bg-rose-50 text-rose-700;
   }
 
+  .pos-quote-failed {
+    @apply flex-wrap justify-between gap-3;
+  }
+
   .pos-menu-item em.customizable {
     @apply bg-sky-50 text-sky-700 ring-1 ring-sky-100;
   }

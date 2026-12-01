@@ -81,6 +81,11 @@ const manualSchema = z.object({
   })
 });
 
+const temporaryTestSchema = z.object({
+  params: locationParams,
+  body: z.object({ taxRateBps: z.number().int().min(0).max(2000).optional() }).default({})
+});
+
 const acknowledgeSchema = z.object({
   params: locationParams,
   body: z.object({
@@ -152,12 +157,13 @@ router.post("/:restaurantId/locations/:locationId/tax-profile/manual", requireRo
 });
 
 // Platform administrator only, and only for restaurants the server configuration authorizes.
-router.post("/:restaurantId/locations/:locationId/tax-profile/temporary-test", requireRole("SUPER_ADMIN"), validate(z.object({ params: locationParams })), async (req, res, next) => {
+router.post("/:restaurantId/locations/:locationId/tax-profile/temporary-test", requireRole("SUPER_ADMIN"), validate(temporaryTestSchema), async (req, res, next) => {
   try {
     const profile = await createTemporaryTestTaxProfile({
       restaurantId: req.resolvedRestaurantId,
       locationId: req.params.locationId,
-      actorUserId: req.user.id
+      actorUserId: req.user.id,
+      taxRateBps: req.body?.taxRateBps ?? null
     });
     res.status(201).json({ profile });
   } catch (error) {
