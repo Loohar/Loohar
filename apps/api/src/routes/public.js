@@ -486,7 +486,8 @@ async function discoverRestaurants(req, res, next) {
     const zip = typeof req.query.zip === "string" ? req.query.zip.trim() : "";
     const businessType = typeof req.query.type === "string" ? req.query.type.trim().toUpperCase() : "";
     const delivery = typeof req.query.delivery === "string" ? req.query.delivery.trim().toLowerCase() : "";
-    const where = { status: "ACTIVE" };
+    // Public listing follows the same tenant rule as search indexing: only published, standard restaurants.
+    const where = { status: "ACTIVE", tenantClassification: "STANDARD", websitePublishedAt: { not: null } };
 
     if (DISCOVERY_BUSINESS_TYPES.includes(businessType)) where.businessType = businessType;
     if (delivery === "true") where.deliveryEnabled = true;
