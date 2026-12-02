@@ -4,6 +4,7 @@ import { attachRestaurantIdBySlug, createOrder, createOrderSchema, getOrderStatu
 import { FEATURE } from "../config/entitlements.js";
 import { assertFeatureForRestaurant } from "../middleware/entitlements.js";
 import { validate } from "../middleware/validate.js";
+import { isRestaurantIndexable, platformSitemapXml, searchIndexingAllowedHere } from "../services/searchIndexPolicy.js";
 import { getWebsiteBundleBySlug } from "../services/websiteService.js";
 import { publicRestaurantProfile } from "../utils/publicRestaurant.js";
 import { prisma } from "../config/prisma.js";
@@ -172,7 +173,7 @@ function buildSeo(bundle, req) {
     twitterTitle: title,
     twitterDescription: description,
     twitterImage: image,
-    indexable: true
+    indexable: isRestaurantIndexable({ restaurant, website })
   };
 }
 
@@ -372,6 +373,7 @@ async function sendSitemapByHost(req, res, next) {
     const { bundle } = await bundleForResolvedHost(req, host);
     if (!bundle || bundle.website.websiteEnabled === false) return res.status(404).type("text/plain").send("Domain not configured");
     const baseUrl = domainInfoForRestaurant(bundle.restaurant, bundle.domain).canonicalUrl;
+    if (!isRestaurantIndexable({ restaurant: bundle.restaurant, website: bundle.website })) return res.status(404).type("text/plain").send("No sitemap for this site");
     res.type("application/xml").send(sitemapXml(baseUrl));
   } catch (error) {
     next(error);
@@ -384,7 +386,8 @@ async function sendRobotsByHost(req, res, next) {
     const { bundle } = await bundleForResolvedHost(req, host);
     if (!bundle || bundle.website.websiteEnabled === false) return res.status(404).type("text/plain").send("User-agent: *\nDisallow: /\n");
     const baseUrl = domainInfoForRestaurant(bundle.restaurant, bundle.domain).canonicalUrl;
-    res.type("text/plain").send(`User-agent: *\nAllow: /\nSitemap: ${baseUrl}/sitemap.xml\n`);
+    const indexable = isRestaurantIndexable({ restaurant: bundle.restaurant, website: bundle.website });
+    res.type("text/plain").send(`User-agent: *\nAllow: /\n${indexable ? `Sitemap: ${baseUrl}/sitemap.xml\n` : ""}`);
   } catch (error) {
     next(error);
   }
@@ -562,6 +565,22 @@ async function discoverRestaurants(req, res, next) {
   }
 }
 
+router.get("/sitemap.xml", async (req, res, next) => {
+  try {
+    // The platform sitemap lists only restaurants the indexing policy allows; none outside production.
+    if (!searchIndexingAllowedHere()) return res.status(404).type("text/plain").send("No sitemap in this environment");
+    const rows = await prisma.restaurant.findMany({
+      where: { status: "ACTIVE", tenantClassification: "STANDARD", websitePublishedAt: { not: null } },
+      select: { slug: true, status: true, tenantClassification: true, websitePublishedAt: true, updatedAt: true, websiteSettings: { select: { websiteEnabled: true, indexingEnabled: true } } },
+      orderBy: { slug: "asc" },
+      take: 5000
+    });
+    const restaurants = rows.filter((row) => isRestaurantIndexable({ restaurant: row, website: row.websiteSettings }));
+    res.set("Cache-Control", "public, max-age=300").type("application/xml").send(platformSitemapXml({ origin: "https://loohar.com", restaurants }));
+  } catch (error) {
+    next(error);
+  }
+});
 router.get("/discover", discoverRestaurants);
 router.get("/site-by-host", sendWebsiteBundleByHost);
 router.get("/site-by-host/sitemap.xml", sendSitemapByHost);
@@ -578,6 +597,7 @@ router.get("/restaurants/:slug/sitemap.xml", async (req, res, next) => {
   try {
     const { bundle } = await bundleForResolvedTenant({ req, slug: req.params.slug });
     if (!bundle || bundle.website.websiteEnabled === false) return res.status(404).type("text/plain").send("Restaurant website not found");
+    if (!isRestaurantIndexable({ restaurant: bundle.restaurant, website: bundle.website })) return res.status(404).type("text/plain").send("No sitemap for this site");
     res.type("application/xml").send(sitemapXml(domainInfoForRestaurant(bundle.restaurant, bundle.domain).canonicalUrl));
   } catch (error) {
     next(error);
@@ -588,7 +608,8 @@ router.get("/restaurants/:slug/robots.txt", async (req, res, next) => {
     const { bundle } = await bundleForResolvedTenant({ req, slug: req.params.slug });
     if (!bundle || bundle.website.websiteEnabled === false) return res.status(404).type("text/plain").send("User-agent: *\nDisallow: /\n");
     const baseUrl = domainInfoForRestaurant(bundle.restaurant, bundle.domain).canonicalUrl;
-    res.type("text/plain").send(`User-agent: *\nAllow: /\nSitemap: ${baseUrl}/sitemap.xml\n`);
+    const indexable = isRestaurantIndexable({ restaurant: bundle.restaurant, website: bundle.website });
+    res.type("text/plain").send(`User-agent: *\nAllow: /\n${indexable ? `Sitemap: ${baseUrl}/sitemap.xml\n` : ""}`);
   } catch (error) {
     next(error);
   }

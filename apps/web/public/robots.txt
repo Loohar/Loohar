@@ -1,19 +1,6 @@
+# Private screens are kept out of search results with noindex headers and meta tags, not with
+# Disallow: a blocked page cannot be fetched, so a crawler would never see its noindex.
 User-agent: *
 Allow: /
-Disallow: /admin
-Disallow: /admin/
-Disallow: /restaurant
-Disallow: /restaurant/
-Disallow: /driver
-Disallow: /driver/
-Disallow: /kitchen
-Disallow: /kitchen/
-Disallow: /customer
-Disallow: /customer/
-Disallow: /login
-Disallow: /admin/login
-Disallow: /restaurant/login
-Disallow: /forgot-password
-Disallow: /reset-password/
 
 Sitemap: https://loohar.com/sitemap.xml

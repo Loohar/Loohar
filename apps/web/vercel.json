@@ -13,6 +13,10 @@
   ],
   "rewrites": [
     {
+      "source": "/sitemap.xml",
+      "destination": "https://loohar-api.onrender.com/api/public/sitemap.xml"
+    },
+    {
       "source": "/api/:path*",
       "destination": "https://loohar-api.onrender.com/api/:path*"
     },
