@@ -790,6 +790,9 @@ test("the public sitemap and page robots follow the indexing policy, per tenant"
     const listed = (await sitemap()).text;
     assert.ok(listed.includes(`https://loohar.com/${slugLive}/menu`), "a published standard restaurant is listed");
     assert.ok(!listed.includes(slugInternal), "a published internal-development restaurant is not");
+    const listing = await call("GET", "/api/public/discover", {});
+    const listedSlugs = (listing.json.restaurants || []).map((row) => row.slug);
+    assert.ok(listedSlugs.includes(slugLive) && !listedSlugs.includes(slugInternal), "the public listing follows the same rule");
     const liveSite = await site(slugLive);
     assert.equal(liveSite.status, 200, liveSite.json.error);
     assert.equal(liveSite.json.seo.indexable, true);
