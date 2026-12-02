@@ -1,5 +1,5 @@
 import { readFileSync, existsSync } from "node:fs";
-import { isRestaurantIndexable, platformSitemapXml, searchIndexingAllowedHere } from "../apps/api/src/services/searchIndexPolicy.js";
+import { indexingBlockers, isRestaurantIndexable, platformSitemapXml, publicListingWhere, searchIndexingAllowedHere } from "../apps/api/src/services/searchIndexPolicy.js";
 
 const publicRoutes = readFileSync("apps/api/src/routes/public.js", "utf8");
 const app = readFileSync("apps/web/src/App.jsx", "utf8");
@@ -25,20 +25,26 @@ assertCheck("Private paths carry a noindex header", vercel.headers.some((rule) =
 assertCheck("Page robots fails closed", app.includes("setRobots(bundle.seo?.indexable === true)"));
 
 const prod = { NODE_ENV: "production" };
-const live = { status: "ACTIVE", tenantClassification: "STANDARD", websitePublishedAt: new Date() };
+const live = { status: "ACTIVE", tenantPurpose: "LIVE", websitePublishedAt: new Date() };
 assertCheck("A published standard restaurant is indexable in production", isRestaurantIndexable({ restaurant: live, website: { websiteEnabled: true } }, prod));
 assertCheck("Never outside production", ["staging", "preview", "development", "test"].every((name) => !isRestaurantIndexable({ restaurant: live, website: {} }, { APP_ENV: name, NODE_ENV: "production" })));
 assertCheck("Staging is refused even though NODE_ENV says production", !searchIndexingAllowedHere({ APP_ENV: "staging", NODE_ENV: "production" }));
 for (const [name, restaurant, website] of [
-  ["demo", { ...live, tenantClassification: "DEMO" }, {}],
-  ["internal development", { ...live, tenantClassification: "INTERNAL_DEVELOPMENT" }, {}],
-  ["private beta", { ...live, tenantClassification: "PRIVATE_BETA" }, {}],
+  ["test-purpose", { ...live, tenantPurpose: "TEST" }, {}],
+  ["demo", { ...live, tenantPurpose: "DEMO" }, {}],
+  ["internal", { ...live, tenantPurpose: "INTERNAL" }, {}],
+  ["unclassified (no purpose)", { ...live, tenantPurpose: undefined }, {}],
+  ["pilot without authorization", { ...live, tenantPurpose: "PILOT", searchIndexingAuthorized: false }, {}],
   ["unpublished", { ...live, websitePublishedAt: null }, {}],
   ["deleted", { ...live, status: "DELETED" }, {}],
   ["suspended", { ...live, status: "SUSPENDED" }, {}],
   ["site disabled", live, { websiteEnabled: false }],
   ["owner opted out", live, { indexingEnabled: false }]
 ]) assertCheck(`A ${name} restaurant is not indexable`, !isRestaurantIndexable({ restaurant, website }, prod));
+assertCheck("An authorized pilot restaurant is indexable", isRestaurantIndexable({ restaurant: { ...live, tenantPurpose: "PILOT", searchIndexingAuthorized: true }, website: {} }, prod));
+assertCheck("The entitlement classification does not decide indexing", isRestaurantIndexable({ restaurant: { ...live, tenantClassification: "INTERNAL_DEVELOPMENT" }, website: {} }, prod) && !isRestaurantIndexable({ restaurant: { ...live, tenantPurpose: "TEST", tenantClassification: "STANDARD" }, website: {} }, prod));
+assertCheck("Blockers explain why", indexingBlockers({ restaurant: { ...live, tenantPurpose: "TEST", websitePublishedAt: null }, website: {} }, prod).length === 2);
+assertCheck("Listing in production is LIVE or authorized PILOT; staging adds no purpose filter", JSON.stringify(publicListingWhere(prod)).includes("searchIndexingAuthorized") && Object.keys(publicListingWhere({ APP_ENV: "staging" })).length === 0);
 const xml = platformSitemapXml({ origin: "https://loohar.com", restaurants: [{ slug: "real-cafe", updatedAt: new Date("2026-12-01T00:00:00Z") }] });
 assertCheck("Sitemap lists the platform pages and only the given restaurants", xml.includes("https://loohar.com/discover") && xml.includes("https://loohar.com/real-cafe/menu") && !xml.includes("demo-bistro") && !xml.includes("northside"));
 assertCheck("Per-restaurant sitemap endpoint exists", publicRoutes.includes("router.get(\"/restaurants/:slug/sitemap.xml\""));

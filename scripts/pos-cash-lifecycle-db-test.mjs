@@ -767,48 +767,51 @@ test("notes on a sale and an explanation of a drawer shortage are recorded and l
   assert.ok([401, 403, 404].includes(otherRestaurant.status), `another restaurant: ${otherRestaurant.status}`);
 });
 
-test("the public sitemap and page robots follow the indexing policy, per tenant", async () => {
-  const slugLive = S.live.restaurant.slug; // STANDARD
-  const slugInternal = S.a.restaurant.slug; // INTERNAL_DEVELOPMENT
-  const sitemap = () => call("GET", "/api/public/sitemap.xml", {});
-  const site = (slug) => call("GET", `/api/public/restaurants/${slug}`, {});
-  const update = (id, data) => prisma.restaurant.update({ where: { id }, data });
-  const previous = { NODE_ENV: process.env.NODE_ENV, APP_ENV: process.env.APP_ENV };
-  try {
-    process.env.NODE_ENV = "production";
-    process.env.APP_ENV = "staging";
-    assert.equal((await sitemap()).status, 404, "no sitemap on staging");
-    process.env.APP_ENV = "production";
+test("Super Admin sets a tenant's purpose, with a reason, a history and an audit record, and nothing else changes", async () => {
+  const id = S.live.restaurant.id;
+  const patch = (body, token = S.admin.token, restaurantId = id) => call("PATCH", `/api/admin/restaurants/${restaurantId}/purpose`, { token, body });
+  const snapshot = async () => { const { tenantPurpose, searchIndexingAuthorized, updatedAt, ...rest } = await prisma.restaurant.findUnique({ where: { id } }); return JSON.stringify(rest); };
 
-    const unpublished = await sitemap();
-    assert.equal(unpublished.status, 200, unpublished.text.slice(0, 200));
-    assert.ok(!unpublished.text.includes(slugLive), "an unpublished restaurant is not listed");
-    assert.ok(unpublished.text.includes("https://loohar.com/discover"));
+  assert.equal((await prisma.restaurant.findUnique({ where: { id } })).tenantPurpose, "TEST", "a new restaurant is TEST");
+  assert.equal((await call("PATCH", `/api/admin/restaurants/${id}/purpose`, { body: { purpose: "LIVE", reason: "nope" } })).status, 401, "signed out");
+  assert.equal((await patch({ purpose: "LIVE", reason: "not allowed" }, S.manager.token)).status, 403, "restaurant staff cannot");
+  assert.equal((await patch({ purpose: "LIVE", reason: "ab" })).status, 400, "a reason is required");
+  assert.equal((await patch({ purpose: "REAL", reason: "unknown purpose" })).status, 400);
+  assert.equal(await prisma.tenantPurposeChange.count({ where: { restaurantId: id } }), 0, "refused requests leave no history");
 
-    await update(S.live.restaurant.id, { websitePublishedAt: new Date() });
-    await update(S.a.restaurant.id, { websitePublishedAt: new Date() });
-    const listed = (await sitemap()).text;
-    assert.ok(listed.includes(`https://loohar.com/${slugLive}/menu`), "a published standard restaurant is listed");
-    assert.ok(!listed.includes(slugInternal), "a published internal-development restaurant is not");
-    const listing = await call("GET", "/api/public/discover", {});
-    const listedSlugs = (listing.json.restaurants || []).map((row) => row.slug);
-    assert.ok(listedSlugs.includes(slugLive) && !listedSlugs.includes(slugInternal), "the public listing follows the same rule");
-    const liveSite = await site(slugLive);
-    assert.equal(liveSite.status, 200, liveSite.json.error);
-    assert.equal(liveSite.json.seo.indexable, true);
-    const internalSite = await site(slugInternal);
-    assert.ok(internalSite.status !== 200 || internalSite.json.seo.indexable === false, `internal site status ${internalSite.status}`);
+  const before = await snapshot();
+  const pilot = await patch({ purpose: "PILOT", searchIndexingAuthorized: true, reason: "First pilot restaurant approved by the owner" });
+  assert.equal(pilot.status, 200, pilot.json.error);
+  assert.deepEqual([pilot.json.tenantPurpose, pilot.json.searchIndexingAuthorized, pilot.json.indexing.eligibleInProduction], ["PILOT", true, false], "authorized pilot, but not published yet");
+  assert.ok(pilot.json.indexing.blockersInProduction.includes("Website is not published"));
+  assert.equal(await snapshot(), before, "plan, tax, payment, status, publication and entitlement class are untouched");
 
-    await update(S.live.restaurant.id, { tenantClassification: "DEMO" });
-    assert.ok(!(await sitemap()).text.includes(slugLive), "reclassifying as demo removes it at once");
-    assert.equal((await site(slugLive)).json.seo.indexable, false);
-    await update(S.live.restaurant.id, { tenantClassification: "STANDARD" });
-    assert.ok((await sitemap()).text.includes(slugLive), "and restoring it brings it back");
-    process.env.APP_ENV = "staging";
-    assert.equal((await site(slugLive)).json.seo.indexable, false, "never indexable on staging");
-  } finally {
-    for (const [key, value] of Object.entries(previous)) {
-      if (value === undefined) delete process.env[key]; else process.env[key] = value;
-    }
-  }
+  const again = await patch({ purpose: "PILOT", searchIndexingAuthorized: true, reason: "Repeat of the same change" });
+  assert.deepEqual([again.status, again.json.unchanged], [200, true]);
+  const cleared = await patch({ purpose: "DEMO", searchIndexingAuthorized: true, reason: "Used for demonstrations only" });
+  assert.deepEqual([cleared.json.tenantPurpose, cleared.json.searchIndexingAuthorized], ["DEMO", false], "authorization applies to PILOT only");
+
+  const history = await call("GET", `/api/admin/restaurants/${id}/purpose-history`, { token: S.admin.token });
+  assert.deepEqual(history.json.changes.map((row) => `${row.fromPurpose}>${row.toPurpose}`), ["TEST>PILOT", "PILOT>DEMO"]);
+  assert.equal(history.json.changes[0].changedByUserId, S.admin.id);
+  const audit = await prisma.auditLog.findMany({ where: { restaurantId: id, action: "tenant.purpose.changed" } });
+  assert.equal(audit.length, 2);
+  await assert.rejects(prisma.tenantPurposeChange.update({ where: { id: history.json.changes[0].id }, data: { reason: "edited" } }), /cannot be changed or deleted/);
+
+  const suspended = await prisma.restaurant.create({ data: { name: `${run} suspended`, slug: `${run}-suspended`, status: "SUSPENDED" } });
+  const refused = await patch({ purpose: "LIVE", reason: "Trying to promote a suspended tenant" }, S.admin.token, suspended.id);
+  assert.deepEqual([refused.status, refused.json.code], [409, "PURPOSE_RESTAURANT_NOT_ACTIVE"]);
+  assert.equal((await prisma.restaurant.findUnique({ where: { id: suspended.id } })).tenantPurpose, "TEST");
+
+  const [first, second] = await Promise.all([patch({ purpose: "INTERNAL", reason: "Concurrent change one" }), patch({ purpose: "LIVE", reason: "Concurrent change two" })]);
+  assert.deepEqual([first.status, second.status], [200, 200]);
+  const final = await prisma.restaurant.findUnique({ where: { id } });
+  const last = await prisma.tenantPurposeChange.findFirst({ where: { restaurantId: id }, orderBy: { createdAt: "desc" } });
+  assert.equal(final.tenantPurpose, last.toPurpose, "the stored purpose matches the last recorded change");
+  assert.equal(await prisma.tenantPurposeChange.count({ where: { restaurantId: id } }), 4, "both concurrent changes were recorded in order");
+
+  const explained = await call("GET", `/api/admin/restaurants/${id}/indexing`, { token: S.admin.token });
+  assert.equal(explained.status, 200);
+  assert.equal((await call("GET", `/api/admin/restaurants/${id}/indexing`, { token: S.manager.token })).status, 403);
+  assert.equal((await call("GET", `/api/admin/restaurants/doesnotexist/indexing`, { token: S.admin.token })).status, 404);
 });
