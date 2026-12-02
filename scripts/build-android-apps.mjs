@@ -162,14 +162,23 @@ for (const app of apps) {
     const path = join(outputs, artifact);
     // An unsigned artifact cannot be installed, so verify rather than trust the build.
     if (release || bundle) {
-      const apksigner = join(androidHome, `build-tools/${buildToolsVersion(androidHome)}/apksigner`);
-      const verified = spawnSync(apksigner, ["verify", "--print-certs", path], { encoding: "utf8" });
-      if (verified.status !== 0) {
+      // apksigner verifies APKs only; an AAB is a signed jar and is checked with the JDK's jarsigner.
+      const isBundle = artifact.endsWith(".aab");
+      const verified = isBundle
+        ? spawnSync(join(javaHome, "bin/jarsigner"), ["-verify", "-certs", path], { encoding: "utf8" })
+        : spawnSync(join(androidHome, `build-tools/${buildToolsVersion(androidHome)}/apksigner`), ["verify", "--print-certs", path], { encoding: "utf8" });
+      const okBundle = isBundle && /jar verified/.test(String(verified.stdout));
+      if (isBundle ? !okBundle : verified.status !== 0) {
         console.error(`Refusing to report ${artifact} as built: it is not correctly signed.`);
         console.error(String(verified.stderr || verified.stdout).slice(0, 400));
         process.exit(1);
       }
-      const digest = (String(verified.stdout).match(/SHA-256 digest: (\S+)/) || [])[1] || "unknown";
+      let digest = (String(verified.stdout).match(/SHA-256 digest: (\S+)/) || [])[1] || "";
+      if (!digest && isBundle) {
+        const cert = spawnSync(join(javaHome, "bin/keytool"), ["-printcert", "-jarfile", path], { encoding: "utf8" });
+        digest = (String(cert.stdout).match(/SHA256: ([0-9A-F:]+)/) || [])[1] || "unknown";
+      }
+      digest = digest || "unknown";
       console.log(`Built ${path}  (${environment}, ${sha})`);
       console.log(`      signed, certificate SHA-256 ${digest}`);
     } else {
