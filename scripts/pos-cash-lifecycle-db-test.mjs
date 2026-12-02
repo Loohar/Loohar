@@ -45,6 +45,7 @@ app.use("/api/kitchen", (await api("routes/kitchen.js")).default);
 app.use("/api/restaurants", (await api("routes/pos.js")).default);
 app.use("/api/restaurants", (await api("routes/taxProfiles.js")).default);
 app.use("/api/restaurants", (await api("routes/restaurant.js")).default);
+app.use("/api/public", (await api("routes/public.js")).default);
 app.use(errorHandler);
 
 const run = `cash${Date.now().toString(36)}`;
@@ -59,8 +60,10 @@ async function call(method, path, { token, headers = {}, body } = {}) {
     body: method === "GET" ? undefined : JSON.stringify(body ?? {}),
     signal: AbortSignal.timeout(30000)
   });
-  const json = await response.json().catch(() => ({}));
-  return { status: response.status, json };
+  const text = await response.text();
+  let json = {};
+  try { json = JSON.parse(text); } catch { /* not JSON, for example XML */ }
+  return { status: response.status, json, text };
 }
 
 async function makeUser(role, restaurantId, label) {
@@ -762,4 +765,47 @@ test("notes on a sale and an explanation of a drawer shortage are recorded and l
   assert.equal((await call("GET", `${asServer.prefix}/corrections?orderId=${S.voided.orderId}`, { token: S.server.token, headers: asServer.headers })).status, 403);
   const otherRestaurant = await call("GET", `/api/restaurants/${S.b.restaurant.id}/pos/corrections?orderId=${S.voided.orderId}`, { token: S.manager.token, headers: till.headers });
   assert.ok([401, 403, 404].includes(otherRestaurant.status), `another restaurant: ${otherRestaurant.status}`);
+});
+
+test("the public sitemap and page robots follow the indexing policy, per tenant", async () => {
+  const slugLive = S.live.restaurant.slug; // STANDARD
+  const slugInternal = S.a.restaurant.slug; // INTERNAL_DEVELOPMENT
+  const sitemap = () => call("GET", "/api/public/sitemap.xml", {});
+  const site = (slug) => call("GET", `/api/public/restaurants/${slug}`, {});
+  const update = (id, data) => prisma.restaurant.update({ where: { id }, data });
+  const previous = { NODE_ENV: process.env.NODE_ENV, APP_ENV: process.env.APP_ENV };
+  try {
+    process.env.NODE_ENV = "production";
+    process.env.APP_ENV = "staging";
+    assert.equal((await sitemap()).status, 404, "no sitemap on staging");
+    process.env.APP_ENV = "production";
+
+    const unpublished = await sitemap();
+    assert.equal(unpublished.status, 200, unpublished.text.slice(0, 200));
+    assert.ok(!unpublished.text.includes(slugLive), "an unpublished restaurant is not listed");
+    assert.ok(unpublished.text.includes("https://loohar.com/discover"));
+
+    await update(S.live.restaurant.id, { websitePublishedAt: new Date() });
+    await update(S.a.restaurant.id, { websitePublishedAt: new Date() });
+    const listed = (await sitemap()).text;
+    assert.ok(listed.includes(`https://loohar.com/${slugLive}/menu`), "a published standard restaurant is listed");
+    assert.ok(!listed.includes(slugInternal), "a published internal-development restaurant is not");
+    const liveSite = await site(slugLive);
+    assert.equal(liveSite.status, 200, liveSite.json.error);
+    assert.equal(liveSite.json.seo.indexable, true);
+    const internalSite = await site(slugInternal);
+    assert.ok(internalSite.status !== 200 || internalSite.json.seo.indexable === false, `internal site status ${internalSite.status}`);
+
+    await update(S.live.restaurant.id, { tenantClassification: "DEMO" });
+    assert.ok(!(await sitemap()).text.includes(slugLive), "reclassifying as demo removes it at once");
+    assert.equal((await site(slugLive)).json.seo.indexable, false);
+    await update(S.live.restaurant.id, { tenantClassification: "STANDARD" });
+    assert.ok((await sitemap()).text.includes(slugLive), "and restoring it brings it back");
+    process.env.APP_ENV = "staging";
+    assert.equal((await site(slugLive)).json.seo.indexable, false, "never indexable on staging");
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  }
 });

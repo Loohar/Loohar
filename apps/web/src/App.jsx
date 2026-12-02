@@ -2369,7 +2369,8 @@ function applyPublicSeo(bundle, page = "home") {
   setMetaTag('meta[name="twitter:description"]', { identity: { name: "twitter:description" }, values: { content: bundle.seo?.twitterDescription || description } });
   setMetaTag('meta[name="twitter:image"]', { identity: { name: "twitter:image" }, values: { content: image } });
   setLinkTag("canonical", canonicalUrl);
-  setRobots(website.indexingEnabled !== false);
+  // Fail closed: a page is indexable only when the server's policy says so.
+  setRobots(bundle.seo?.indexable === true);
   const jsonLd = bundle.jsonLd || bundle.seo?.schemaPlaceholder;
   if (jsonLd) {
     let script = document.head.querySelector("#loohar-public-jsonld");
