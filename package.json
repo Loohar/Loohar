@@ -223,6 +223,7 @@
     "test:platform-billing-webhook-ledger-db": "node scripts/platform-billing-webhook-ledger-db-test.mjs",
     "test:mfa-auth": "node scripts/mfa-auth-test.mjs",
     "test:mfa-auth-db": "node scripts/mfa-auth-db-test.mjs",
+    "test:search-index-db": "node scripts/search-index-db-test.mjs",
     "test:authz-money-hardening": "node scripts/authz-money-hardening-test.mjs",
     "test:authz-money-hardening-db": "node scripts/authz-money-hardening-db-test.mjs",
     "test:schema-migration-drift-db": "node scripts/schema-migration-drift-db-test.mjs",
