@@ -87,6 +87,15 @@
       ]
     },
     {
+      "source": "/(admin|restaurant|driver|kitchen|customer|login|forgot-password|reset-password|pos)(/.*)?",
+      "headers": [
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, nofollow"
+        }
+      ]
+    },
+    {
       "source": "/(.*)",
       "headers": [
         {

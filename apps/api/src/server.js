@@ -64,6 +64,12 @@ const io = new Server(server, {
 bindRealtime(io);
 
 app.use(helmet());
+// The API is not a web page: keep every response out of search results, except the public
+// sitemap and robots files that search engines are meant to read.
+app.use((req, res, next) => {
+  if (!/\/(sitemap\.xml|robots\.txt)$/.test(req.path)) res.setHeader("X-Robots-Tag", "noindex, nofollow");
+  next();
+});
 app.use((req, res, next) => {
   if (!isCorsOriginAllowed(req.headers.origin)) {
     return res.status(403).json({ error: "CORS origin not allowed.", code: "CORS_ORIGIN_DENIED" });
