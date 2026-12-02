@@ -1,0 +1,142 @@
+{
+  "schema": 1,
+  "purpose": "What was actually inspected, per resource. No secrets. A plan or limit may be stated only where planVerified is true with planEvidence; otherwise the plan is NOT VERIFIED.",
+  "resources": [
+    {
+      "provider": "github",
+      "name": "Loohar/Loohar",
+      "environment": "production",
+      "status": "VERIFIED",
+      "verifiedAt": "2026-12-01",
+      "verifiedBy": "loohar engineering session",
+      "evidence": "GitHub REST API read 2026-12-01: public, organization-owned, 0 forks, main unprotected",
+      "accountScope": "organization",
+      "planNote": "Organization plan NOT VERIFIED"
+    },
+    {
+      "provider": "render",
+      "name": "loohar-api",
+      "environment": "production",
+      "status": "VERIFIED",
+      "verifiedAt": "2026-12-01",
+      "verifiedBy": "loohar engineering session",
+      "evidence": "Render API: service srv-d9839fuq1p3s73fn8v8g, branch main, autoDeploy off, rootDir apps/api",
+      "resourceId": "srv-d9839fuq1p3s73fn8v8g",
+      "domain": "loohar-api.onrender.com",
+      "accountScope": "workspace tea-d9813qurnols73an40fg",
+      "planNote": "Plan NOT VERIFIED"
+    },
+    {
+      "provider": "render",
+      "name": "loohar-api-staging",
+      "environment": "staging",
+      "status": "VERIFIED",
+      "verifiedAt": "2026-12-01",
+      "verifiedBy": "loohar engineering session",
+      "evidence": "Render API: service srv-d9n15gh42hec73emor9g tracking release/loohar-pilot-rc-v01",
+      "resourceId": "srv-d9n15gh42hec73emor9g",
+      "domain": "loohar-api-staging.onrender.com",
+      "accountScope": "workspace tea-d9813qurnols73an40fg"
+    },
+    {
+      "provider": "supabase",
+      "name": "production database",
+      "environment": "production",
+      "status": "VERIFIED",
+      "verifiedAt": "2026-12-01",
+      "verifiedBy": "loohar engineering session",
+      "evidence": "Supabase connection answers read-only queries (project mgqeamdtcqhhcqqnyinb). The connection is configured read-only; that says nothing about what the database supports.",
+      "resourceId": "mgqeamdtcqhhcqqnyinb",
+      "planNote": "Plan NOT VERIFIED; backups and point-in-time recovery NOT VERIFIED"
+    },
+    {
+      "provider": "supabase",
+      "name": "staging database",
+      "environment": "staging",
+      "status": "VERIFIED",
+      "verifiedAt": "2026-12-01",
+      "verifiedBy": "loohar engineering session",
+      "evidence": "Supabase connection answers queries (project ilazzxrscfoccvholchi)",
+      "resourceId": "ilazzxrscfoccvholchi"
+    },
+    {
+      "provider": "vercel",
+      "name": "loohar website project",
+      "environment": "production",
+      "status": "ACCESS BLOCKED",
+      "verifiedAt": "2026-12-01",
+      "verifiedBy": "loohar engineering session",
+      "evidence": "Vercel connector returns 403 for the personal scope and lists no team or domain. Docs (OWNER_ACTIONS) already record that loohar.com is served from a separate 'loohar' scope this login cannot reach. The personal account's Hobby plan is NOT this project's plan.",
+      "domain": "loohar.com",
+      "accountScope": "team 'loohar' (not accessible)",
+      "planNote": "Plan NOT VERIFIED; owner must read it from the Vercel dashboard"
+    },
+    {
+      "provider": "dns",
+      "name": "loohar.com",
+      "environment": "production",
+      "status": "VERIFIED",
+      "verifiedAt": "2026-12-01",
+      "verifiedBy": "loohar engineering session",
+      "evidence": "dig NS loohar.com returns ns1/ns2.vercel-dns.com; MX are Google Workspace; apex TXT not visible to a plain lookup",
+      "domain": "loohar.com",
+      "accountScope": "Vercel DNS"
+    },
+    {
+      "provider": "google-workspace",
+      "name": "loohar.com mail",
+      "environment": "production",
+      "status": "VERIFIED",
+      "verifiedAt": "2026-12-01",
+      "verifiedBy": "loohar engineering session",
+      "evidence": "MX records point to aspmx.l.google.com and four alternates",
+      "domain": "loohar.com"
+    },
+    {
+      "provider": "google-search-console",
+      "name": "loohar.com Domain property",
+      "environment": "production",
+      "status": "ACCESS BLOCKED",
+      "verifiedAt": "2026-12-01",
+      "verifiedBy": "loohar engineering session",
+      "evidence": "Owner reported verification and sitemap submission complete on 2026-12-01; this session has no Google sign-in to check independently.",
+      "domain": "loohar.com"
+    },
+    {
+      "provider": "google-play-console",
+      "name": "developer account",
+      "environment": "production",
+      "status": "ACCESS BLOCKED",
+      "verifiedAt": "2026-12-01",
+      "verifiedBy": "loohar engineering session",
+      "evidence": "Owner reports the account exists; no access from this session. Website verification link recorded in OWNER_ACTIONS."
+    },
+    {
+      "provider": "apple-developer",
+      "name": "developer program",
+      "environment": "production",
+      "status": "ACCESS BLOCKED",
+      "verifiedAt": "2026-12-01",
+      "verifiedBy": "loohar engineering session",
+      "evidence": "Owner reports the account exists; this Mac holds 0 code-signing identities (security find-identity), so no signed build is possible until the owner signs Xcode in."
+    },
+    {
+      "provider": "stripe",
+      "name": "platform and connect",
+      "environment": "production",
+      "status": "NOT VERIFIED",
+      "verifiedAt": "2026-12-01",
+      "verifiedBy": "loohar engineering session",
+      "evidence": "Not inspected in this session; test mode only is used for development."
+    },
+    {
+      "provider": "resend",
+      "name": "transactional email",
+      "environment": "production",
+      "status": "NOT VERIFIED",
+      "verifiedAt": "2026-12-01",
+      "verifiedBy": "loohar engineering session",
+      "evidence": "Not inspected in this session."
+    }
+  ]
+}
