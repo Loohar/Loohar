@@ -303,6 +303,14 @@ enum SavingsBaselineStatus {
   FINALIZED
 }
 
+enum TenantPurpose {
+  TEST
+  DEMO
+  INTERNAL
+  PILOT
+  LIVE
+}
+
 enum TenantClassification {
   STANDARD
   INTERNAL_DEVELOPMENT
@@ -511,6 +519,9 @@ model Restaurant {
   deliveryEnabled     Boolean                    @default(true)
   pickupEnabled       Boolean                    @default(true)
   tenantClassification TenantClassification       @default(STANDARD)
+  tenantPurpose        TenantPurpose              @default(TEST)
+  searchIndexingAuthorized Boolean                @default(false)
+  purposeChanges       TenantPurposeChange[]
   deliveryFeeCents    Int                        @default(399)
   deliveryZoneJson    Json?
   loyaltySettingsJson Json?
@@ -1456,6 +1467,21 @@ model RestaurantRefund {
   @@index([restaurantId])
   @@index([orderPaymentId])
   @@index([providerRefundId])
+}
+
+model TenantPurposeChange {
+  id                       String        @id @default(cuid())
+  restaurantId             String
+  fromPurpose              TenantPurpose
+  toPurpose                TenantPurpose
+  indexingAuthorizedBefore Boolean
+  indexingAuthorizedAfter  Boolean
+  changedByUserId          String
+  reason                   String
+  createdAt                DateTime      @default(now())
+  restaurant               Restaurant    @relation(fields: [restaurantId], references: [id])
+
+  @@index([restaurantId, createdAt])
 }
 
 model RestaurantPaymentDispute {

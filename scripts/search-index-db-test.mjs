@@ -30,13 +30,18 @@ before(async () => {
   server = app.listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
   base = `http://127.0.0.1:${server.address().port}`;
-  const create = (label, data) => prisma.restaurant.create({ data: { name: `${run} ${label}`, slug: slug(label), status: "ACTIVE", tenantClassification: "STANDARD", ...data } });
-  made.published = await create("published", { websitePublishedAt: new Date() });
-  made.unpublished = await create("unpublished", {});
-  made.demo = await create("demo", { tenantClassification: "DEMO", websitePublishedAt: new Date() });
-  made.internal = await create("internal", { tenantClassification: "INTERNAL_DEVELOPMENT", websitePublishedAt: new Date() });
-  made.beta = await create("beta", { tenantClassification: "PRIVATE_BETA", websitePublishedAt: new Date() });
-  made.deleted = await create("deleted", { status: "DELETED", websitePublishedAt: new Date() });
+  const create = (label, data) => prisma.restaurant.create({ data: { name: `${run} ${label}`, slug: slug(label), status: "ACTIVE", ...data } });
+  const now = new Date();
+  made.published = await create("published", { tenantPurpose: "LIVE", websitePublishedAt: now });
+  made.unpublished = await create("unpublished", { tenantPurpose: "LIVE" });
+  made.test = await create("test", { websitePublishedAt: now }); // no purpose given: defaults to TEST
+  made.demo = await create("demo", { tenantPurpose: "DEMO", websitePublishedAt: now });
+  made.internal = await create("internal", { tenantPurpose: "INTERNAL", websitePublishedAt: now });
+  made.pilotPlain = await create("pilotplain", { tenantPurpose: "PILOT", websitePublishedAt: now });
+  made.pilotOk = await create("pilotok", { tenantPurpose: "PILOT", searchIndexingAuthorized: true, websitePublishedAt: now });
+  made.betaClass = await create("betaclass", { tenantPurpose: "TEST", tenantClassification: "PRIVATE_BETA", websitePublishedAt: now });
+  made.liveInternalClass = await create("liveinternalclass", { tenantPurpose: "LIVE", tenantClassification: "INTERNAL_DEVELOPMENT", websitePublishedAt: now });
+  made.deleted = await create("deleted", { status: "DELETED", tenantPurpose: "LIVE", websitePublishedAt: now });
 });
 
 after(async () => {
@@ -44,27 +49,37 @@ after(async () => {
   await prisma.$disconnect();
 });
 
-test("only a published, active, standard restaurant is in the sitemap and the public listing", async () => {
-  const sitemap = await get("/api/public/sitemap.xml");
-  assert.equal(sitemap.status, 200);
-  assert.match(sitemap.text, new RegExp(`https://loohar.com/${slug("published")}/menu`));
-  for (const label of ["unpublished", "demo", "internal", "beta", "deleted"]) assert.ok(!sitemap.text.includes(slug(label)), `${label} must not be listed`);
-  assert.ok(sitemap.text.includes("https://loohar.com/discover"));
-  const listing = (await get("/api/public/discover")).json.restaurants.map((row) => row.slug);
-  assert.ok(listing.includes(slug("published")));
-  for (const label of ["unpublished", "demo", "internal", "beta", "deleted"]) assert.ok(!listing.includes(slug(label)), `${label} must not be in the public listing`);
+const EXCLUDED = ["unpublished", "test", "demo", "internal", "pilotplain", "betaclass", "deleted"];
+const INCLUDED = ["published", "pilotok", "liveinternalclass"];
+
+test("a new restaurant starts as TEST and is not indexable", () => {
+  assert.equal(made.test.tenantPurpose, "TEST");
+  assert.equal(made.test.searchIndexingAuthorized, false);
 });
 
-test("the page's robots flag follows the same rule, and a change takes effect at once", async () => {
+test("only published, active LIVE or authorized PILOT restaurants are in the sitemap and the public listing", async () => {
+  const sitemap = await get("/api/public/sitemap.xml");
+  assert.equal(sitemap.status, 200);
+  for (const label of INCLUDED) assert.ok(sitemap.text.includes(`https://loohar.com/${slug(label)}/menu`), `${label} must be listed`);
+  for (const label of EXCLUDED) assert.ok(!sitemap.text.includes(slug(label)), `${label} must not be listed`);
+  const listing = (await get("/api/public/discover")).json.restaurants.map((row) => row.slug);
+  for (const label of INCLUDED) assert.ok(listing.includes(slug(label)), `${label} in the listing`);
+  for (const label of EXCLUDED) assert.ok(!listing.includes(slug(label)), `${label} not in the listing`);
+});
+
+test("the entitlement classification does not decide indexing", async () => {
+  assert.ok((await get("/api/public/sitemap.xml")).text.includes(slug("liveinternalclass")), "LIVE purpose with an internal entitlement class is still indexable");
+  assert.ok(!(await get("/api/public/sitemap.xml")).text.includes(slug("betaclass")), "TEST purpose with a private-beta class is not");
+});
+
+test("the page robots flag follows the same rule, and a change takes effect at once", async () => {
   const flag = async (label) => { const page = await get(`/api/public/restaurants/${slug(label)}`); return page.status === 200 ? page.json.seo.indexable : "not served"; };
-  assert.equal(await flag("published"), true);
-  assert.notEqual(await flag("demo"), true);
-  assert.notEqual(await flag("internal"), true);
-  assert.notEqual(await flag("unpublished"), true);
-  await prisma.restaurant.update({ where: { id: made.published.id }, data: { tenantClassification: "DEMO" } });
-  assert.notEqual(await flag("published"), true, "reclassified as demo");
+  for (const label of INCLUDED) assert.equal(await flag(label), true, label);
+  for (const label of ["test", "demo", "internal", "pilotplain", "betaclass"]) assert.equal(await flag(label), false, label);
+  await prisma.restaurant.update({ where: { id: made.published.id }, data: { tenantPurpose: "DEMO" } });
+  assert.equal(await flag("published"), false, "demoted");
   assert.ok(!(await get("/api/public/sitemap.xml")).text.includes(slug("published")));
-  await prisma.restaurant.update({ where: { id: made.published.id }, data: { tenantClassification: "STANDARD" } });
+  await prisma.restaurant.update({ where: { id: made.published.id }, data: { tenantPurpose: "LIVE" } });
   assert.equal(await flag("published"), true, "restored");
 });
 
@@ -80,6 +95,8 @@ test("the owner's own opt-out and staging both keep a restaurant out", async () 
   try {
     assert.equal((await get("/api/public/sitemap.xml")).status, 404, "no sitemap on staging");
     assert.equal((await get(`/api/public/restaurants/${slug("published")}`)).json.seo.indexable, false, "never indexable on staging");
+    const stagingListing = (await get("/api/public/discover")).json.restaurants.map((row) => row.slug);
+    assert.ok(stagingListing.includes(slug("test")), "test restaurants stay discoverable on staging so discovery can be tested");
   } finally {
     process.env.APP_ENV = "production";
   }

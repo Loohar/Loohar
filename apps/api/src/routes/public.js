@@ -4,7 +4,7 @@ import { attachRestaurantIdBySlug, createOrder, createOrderSchema, getOrderStatu
 import { FEATURE } from "../config/entitlements.js";
 import { assertFeatureForRestaurant } from "../middleware/entitlements.js";
 import { validate } from "../middleware/validate.js";
-import { isRestaurantIndexable, platformSitemapXml, searchIndexingAllowedHere } from "../services/searchIndexPolicy.js";
+import { isRestaurantIndexable, platformSitemapXml, publicListingWhere, searchIndexingAllowedHere } from "../services/searchIndexPolicy.js";
 import { getWebsiteBundleBySlug } from "../services/websiteService.js";
 import { publicRestaurantProfile } from "../utils/publicRestaurant.js";
 import { prisma } from "../config/prisma.js";
@@ -486,8 +486,8 @@ async function discoverRestaurants(req, res, next) {
     const zip = typeof req.query.zip === "string" ? req.query.zip.trim() : "";
     const businessType = typeof req.query.type === "string" ? req.query.type.trim().toUpperCase() : "";
     const delivery = typeof req.query.delivery === "string" ? req.query.delivery.trim().toLowerCase() : "";
-    // Public listing follows the same tenant rule as search indexing: only published, standard restaurants.
-    const where = { status: "ACTIVE", tenantClassification: "STANDARD", websitePublishedAt: { not: null } };
+    // Public listing follows the tenant-purpose rule: in production only published LIVE and PILOT restaurants.
+    const where = { status: "ACTIVE", websitePublishedAt: { not: null }, AND: [publicListingWhere()] };
 
     if (DISCOVERY_BUSINESS_TYPES.includes(businessType)) where.businessType = businessType;
     if (delivery === "true") where.deliveryEnabled = true;
@@ -571,8 +571,8 @@ router.get("/sitemap.xml", async (req, res, next) => {
     // The platform sitemap lists only restaurants the indexing policy allows; none outside production.
     if (!searchIndexingAllowedHere()) return res.status(404).type("text/plain").send("No sitemap in this environment");
     const rows = await prisma.restaurant.findMany({
-      where: { status: "ACTIVE", tenantClassification: "STANDARD", websitePublishedAt: { not: null } },
-      select: { slug: true, status: true, tenantClassification: true, websitePublishedAt: true, updatedAt: true, websiteSettings: { select: { websiteEnabled: true, indexingEnabled: true } } },
+      where: { status: "ACTIVE", websitePublishedAt: { not: null }, AND: [publicListingWhere({ NODE_ENV: "production" })] },
+      select: { slug: true, status: true, tenantPurpose: true, searchIndexingAuthorized: true, websitePublishedAt: true, updatedAt: true, websiteSettings: { select: { websiteEnabled: true, indexingEnabled: true } } },
       orderBy: { slug: "asc" },
       take: 5000
     });
