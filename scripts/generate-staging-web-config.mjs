@@ -15,6 +15,6 @@ const noindex = { source: "/(.*)", headers: [{ key: "X-Robots-Tag", value: "noin
 config.headers = [noindex, ...config.headers];
 config.rewrites = [{ source: "/robots.txt", destination: "/robots-staging.txt" }, ...config.rewrites];
 
-writeFileSync(new URL("../apps/web/vercel.staging.json", import.meta.url), `${JSON.stringify(config, null, 2)}\n`);
+writeFileSync(new URL("../apps/web-staging/vercel.json", import.meta.url), `${JSON.stringify(config, null, 2)}\n`);
 writeFileSync(new URL("../apps/web/public/robots-staging.txt", import.meta.url), "User-agent: *\nDisallow: /\n");
 console.log(`staging web config written; API ${STAGING_API}`);
