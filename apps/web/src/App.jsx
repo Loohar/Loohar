@@ -14156,6 +14156,7 @@ function RestaurantApp({ apiOnline, apiMode, authReady, token, user, initialSlug
             <StatusPill tone="good">Tenant isolation active</StatusPill>
             <StatusPill tone="neutral">Audit logs retained</StatusPill>
           </div>
+          <SupportAccessHistory apiOnline={apiOnline} token={token} restaurantId={restaurantId} role={user?.role} />
         </div>
         ) : null}
         {showSettingsSection("developer-api") ? (
@@ -14172,6 +14173,50 @@ function RestaurantApp({ apiOnline, apiMode, authReady, token, user, initialSlug
       ) : null}
       </div>
     </RestaurantPageComponent>
+  );
+}
+
+// The owner's own record of every time Loohar support worked inside this restaurant, and why.
+// Only owners can read it; the server enforces that, the role check here only hides an empty panel.
+function SupportAccessHistory({ apiOnline, token, restaurantId, role }) {
+  const [state, setState] = useState({ loading: true, rows: [], error: "" });
+  const allowed = ["TENANT_OWNER", "RESTAURANT_OWNER", "RESTAURANT_ADMIN", "SUPER_ADMIN"].includes(role);
+  useEffect(() => {
+    if (!allowed || !apiOnline || !token || !restaurantId) { setState({ loading: false, rows: [], error: "" }); return undefined; }
+    let cancelled = false;
+    api(`/api/restaurants/${restaurantId}/support-access`, { token })
+      .then((payload) => { if (!cancelled) setState({ loading: false, rows: payload.supportSessions || [], error: "" }); })
+      .catch((error) => { if (!cancelled) setState({ loading: false, rows: [], error: error.message || "Could not load support access history." }); });
+    return () => { cancelled = true; };
+  }, [allowed, apiOnline, token, restaurantId]);
+  if (!allowed) return null;
+  const when = (value) => (value ? new Date(value).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "");
+  return (
+    <div className="mt-5" id="support-access-history">
+      <h4 className="font-semibold text-ink">Loohar support access</h4>
+      <p className="mt-1 text-sm text-slate-500">Every time a Loohar administrator worked inside your restaurant, with the reason they gave. You can end a session yourself from the red banner while it is open.</p>
+      {state.loading ? <p className="mt-3 text-sm text-slate-500">Loading...</p> : null}
+      {state.error ? <div className="error-box mt-3">{state.error}</div> : null}
+      {!state.loading && !state.error && !state.rows.length ? <p className="mt-3 text-sm text-slate-500">Loohar support has not accessed this restaurant.</p> : null}
+      {state.rows.length ? (
+        <div className="mt-3 overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead><tr><th className="py-1 pr-3">Started</th><th className="py-1 pr-3">Administrator</th><th className="py-1 pr-3">Reason</th><th className="py-1 pr-3">Ticket</th><th className="py-1 pr-3">Status</th></tr></thead>
+            <tbody>
+              {state.rows.map((row) => (
+                <tr key={row.id} className="border-t border-slate-200">
+                  <td className="py-1 pr-3">{when(row.startedAt)}</td>
+                  <td className="py-1 pr-3">{row.administrator?.name || "Loohar support"}</td>
+                  <td className="py-1 pr-3">{row.reason}</td>
+                  <td className="py-1 pr-3">{row.ticketRef || ""}</td>
+                  <td className="py-1 pr-3">{row.status === "ACTIVE" ? "Active until " + when(row.expiresAt) : row.status === "ENDED" ? "Ended " + when(row.endedAt) : "Expired " + when(row.expiresAt)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+    </div>
   );
 }
 
