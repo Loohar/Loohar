@@ -42,6 +42,16 @@ import {
 import { refundCashPayment } from "../services/cashRefundService.js";
 import { addCorrectionNote, listCorrections } from "../services/financialCorrectionService.js";
 
+// Device rows carry hashes of the registration token, the device fingerprint and the kiosk exit PIN. They stay on the server.
+const DEVICE_HASH_FIELDS = ["deviceFingerprintHash", "registrationTokenHash", "kioskExitPinHash"];
+function publicDevice(device) {
+  if (!device) return device;
+  const copy = { ...device };
+  for (const field of DEVICE_HASH_FIELDS) delete copy[field];
+  return copy;
+}
+
+
 const router = express.Router();
 
 function posRequestTimings(req) {
@@ -663,7 +673,7 @@ router.get("/:restaurantId/pos/devices", posReadLimiter, async (req, res, next) 
       where: { restaurantId: req.resolvedRestaurantId },
       orderBy: { updatedAt: "desc" }
     });
-    res.json({ devices });
+    res.json({ devices: devices.map(publicDevice) });
   } catch (error) {
     next(error);
   }
@@ -677,7 +687,7 @@ router.post("/:restaurantId/pos/devices", async (req, res, next) => {
       body: req.body,
       fingerprint: deviceContext(req).fingerprint
     });
-    res.status(201).json({ device });
+    res.status(201).json({ device: publicDevice(device) });
   } catch (error) {
     next(error);
   }
@@ -691,7 +701,7 @@ router.patch("/:restaurantId/pos/devices/:deviceId", async (req, res, next) => {
       deviceId: req.params.deviceId,
       body: req.body
     });
-    res.json({ device });
+    res.json({ device: publicDevice(device) });
   } catch (error) {
     next(error);
   }

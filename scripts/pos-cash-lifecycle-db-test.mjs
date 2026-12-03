@@ -656,3 +656,12 @@ test("notes on a sale and an explanation of a drawer shortage are recorded and l
   const otherRestaurant = await call("GET", `/api/restaurants/${S.b.restaurant.id}/pos/corrections?orderId=${S.voided.orderId}`, { token: S.manager.token, headers: till.headers });
   assert.ok([401, 403, 404].includes(otherRestaurant.status), `another restaurant: ${otherRestaurant.status}`);
 });
+
+test("device lists never carry hashes of the registration token, fingerprint or kiosk exit PIN", async () => {
+  const id = S.a.restaurant.id;
+  await prisma.posDevice.create({ data: { restaurantId: id, name: `${run}-hash-check`, deviceType: "MAIN_TERMINAL", status: "ACTIVE", deviceFingerprintHash: `${run}-fp-secret`, registrationTokenHash: `${run}-reg-secret`, kioskExitPinHash: `${run}-pin-secret` } });
+  const list = await call("GET", `/api/restaurants/${id}/pos/devices`, { token: S.manager.token });
+  assert.equal(list.status, 200, JSON.stringify(list.json));
+  assert.ok(list.json.devices.length >= 1);
+  for (const needle of ["deviceFingerprintHash", "registrationTokenHash", "kioskExitPinHash", "-fp-secret", "-reg-secret", "-pin-secret"]) assert.ok(!JSON.stringify(list.json).includes(needle), `${needle} must not be returned`);
+});
