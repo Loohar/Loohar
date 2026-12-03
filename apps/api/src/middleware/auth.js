@@ -24,6 +24,7 @@ export async function authenticateAccessToken(token, { restricted = false } = {}
     payload,
     userSelect: {
       id: true,
+      accessExpiresAt: true,
       email: true,
       name: true,
       role: true,
@@ -55,6 +56,9 @@ export async function authenticateAccessToken(token, { restricted = false } = {}
   }
   if (!["ACTIVE", "PASSWORD_RESET_REQUIRED"].includes(user.status || "ACTIVE")) {
     throw accessError("Account is not active", 403, "AUTH_USER_INACTIVE");
+  }
+  if (user.accessExpiresAt && new Date(user.accessExpiresAt).getTime() <= Date.now()) {
+    throw accessError("Account access has expired", 403, "AUTH_ACCOUNT_EXPIRED");
   }
   if (user.role !== "SUPER_ADMIN" && ["SUSPENDED", "DELETED"].includes(user.restaurant?.status || "")) {
     throw accessError("Tenant access denied", 403, "AUTH_TENANT_FORBIDDEN");

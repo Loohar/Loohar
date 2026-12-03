@@ -56,6 +56,7 @@ const DUMMY_PASSWORD_HASH = bcrypt.hashSync("loohar-dummy-password-for-timing", 
 function authUserSelect() {
   return {
     id: true,
+    accessExpiresAt: true,
     email: true,
     name: true,
     role: true,
@@ -195,6 +196,15 @@ function canLoginWithStatus(status) {
   return ["ACTIVE", "PASSWORD_RESET_REQUIRED"].includes(status || "ACTIVE");
 }
 
+// A temporary account stops working at accessExpiresAt even if nobody disables it.
+function accessHasExpired(user) {
+  return Boolean(user?.accessExpiresAt) && new Date(user.accessExpiresAt).getTime() <= Date.now();
+}
+
+function canSignIn(user) {
+  return canLoginWithStatus(user?.status) && !accessHasExpired(user);
+}
+
 function isProductionDefaultAdmin(email) {
   return process.env.NODE_ENV === "production" && email.toLowerCase() === "admin@platform.local";
 }
@@ -263,7 +273,7 @@ function findUserByEmail(email, select) {
 }
 
 function demoUserAvailable(user) {
-  if (!user || !canLoginWithStatus(user.status) || isProductionDefaultAdmin(user.email)) return false;
+  if (!user || !canSignIn(user) || isProductionDefaultAdmin(user.email)) return false;
   if (user.role !== "SUPER_ADMIN" && user.restaurantId && user.restaurant?.status !== "ACTIVE") return false;
   return true;
 }
@@ -338,7 +348,7 @@ router.post("/login", loginLimiter, accountLoginLimiter, validate(credentialsSch
       await recordAudit({ action: "login.failed", entityType: "User", entityId: user.id, actorUserId: user.id, restaurantId: user.restaurantId || null, metadata: { source: signInSource(req), email: maskEmail(user.email), reason: user.passwordHash ? "password_mismatch" : "missing_password_hash" } }).catch(() => {});
       return authError(res, 401, "AUTH_INVALID_CREDENTIALS", "Invalid email or password");
     }
-    if (isProductionDefaultAdmin(user.email) || !canLoginWithStatus(user.status)) {
+    if (isProductionDefaultAdmin(user.email) || !canSignIn(user)) {
       authDiagnostic("auth.login.account_inactive", { email: user.email, userId: user.id, status: user.status });
       await recordAudit({ action: "login.failed", entityType: "User", entityId: user.id, actorUserId: user.id, restaurantId: user.restaurantId, metadata: { source: signInSource(req), email: maskEmail(user.email), reason: "inactive_status", status: user.status } }).catch(() => {});
       return authError(res, 403, "AUTH_USER_INACTIVE", "Account is not active");
@@ -437,7 +447,7 @@ async function refreshToken(req, res, next) {
       await revokeAuthSession({ sessionId: session.id, reason: "mfa_not_verified" }).catch(() => {});
       return authError(res, 401, "AUTH_MFA_REQUIRED", "Multi-factor verification is required");
     }
-    if (!canLoginWithStatus(user.status)) {
+    if (!canSignIn(user)) {
       await revokeAuthSession({ sessionId: session.id, reason: "inactive_user" }).catch(() => {});
       await recordAudit({ action: "token.refresh.failed", entityType: "User", entityId: user.id, actorUserId: user.id, restaurantId: user.restaurantId || null, metadata: { reason: "inactive_status", status: user.status } }).catch(() => {});
       return authError(res, 403, "AUTH_USER_INACTIVE", "Account is not active");
@@ -502,7 +512,7 @@ async function authenticateLogoutRequest(req, res) {
 router.post("/forgot-password", passwordLimiter, validate(forgotPasswordSchema), async (req, res, next) => {
   try {
     const user = await findUserByEmail(req.body.email, authUserSelect());
-    if (!user || !canLoginWithStatus(user.status) || isProductionDefaultAdmin(user.email)) {
+    if (!user || !canSignIn(user) || isProductionDefaultAdmin(user.email)) {
       return res.json({ ok: true, message: "If that email exists, a password reset link has been sent." });
     }
     const { resetUrl, expiresAt } = await createPasswordResetLink({ userId: user.id });
@@ -522,7 +532,7 @@ router.post("/reset-password", passwordLimiter, validate(resetPasswordSchema), a
     const tokenHash = hashPasswordResetToken(req.body.token);
     const resetToken = await prisma.passwordResetToken.findUnique({ where: { tokenHash }, include: { user: { include: { restaurant: { select: { id: true, name: true, businessName: true, slug: true } } } } } });
     if (!resetToken || resetToken.usedAt || resetToken.expiresAt < new Date()) return res.status(400).json({ error: "Reset link is invalid or expired." });
-    if (!canLoginWithStatus(resetToken.user.status) || isProductionDefaultAdmin(resetToken.user.email)) return authError(res, 403, "AUTH_USER_INACTIVE", "Account is not active");
+    if (!canSignIn(resetToken.user) || isProductionDefaultAdmin(resetToken.user.email)) return authError(res, 403, "AUTH_USER_INACTIVE", "Account is not active");
     const passwordHash = await bcrypt.hash(req.body.newPassword, 12);
     const passwordSync = await updateSupabaseAuthPassword({ email: resetToken.user.email, password: req.body.newPassword });
     const user = await prisma.$transaction(async (tx) => {
@@ -636,7 +646,7 @@ router.post("/mfa/verify", mfaLimiter, validate(mfaVerifySchema), async (req, re
   try {
     const challenge = verifyMfaChallengeToken(req.body.mfaToken);
     const user = await prisma.user.findUnique({ where: { id: challenge.sub }, select: authUserSelect() });
-    if (!user || !canLoginWithStatus(user.status) || isProductionDefaultAdmin(user.email) || (user.sessionVersion || 0) !== (challenge.sessionVersion || 0)) {
+    if (!user || !canSignIn(user) || isProductionDefaultAdmin(user.email) || (user.sessionVersion || 0) !== (challenge.sessionVersion || 0)) {
       return authError(res, 401, "AUTH_MFA_CHALLENGE_INVALID", "The sign-in verification has expired. Sign in again.");
     }
     if (user.role !== "SUPER_ADMIN" && ["SUSPENDED", "DELETED"].includes(user.restaurant?.status || "")) {

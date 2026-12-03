@@ -429,6 +429,7 @@ model User {
   forcePasswordChange Boolean      @default(false)
   temporaryPassword Boolean        @default(false)
   passwordChangedAt DateTime?
+  accessExpiresAt   DateTime?
   lastLoginAt    DateTime?
   sessionVersion Int              @default(0)
   mfaEnabled      Boolean          @default(false)
