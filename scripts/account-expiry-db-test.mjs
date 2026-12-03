@@ -83,3 +83,17 @@ test("a token issued before the expiry stops working once the expiry passes", as
   assert.equal(after.status, 403);
   assert.equal(after.json.code, "AUTH_ACCOUNT_EXPIRED");
 });
+
+test("a refresh token that has never been used is refused once the account has expired", async () => {
+  const user = await makeUser("refresh", new Date(Date.now() + 3600_000));
+  const login = await call("POST", "/api/auth/login", { body: { email: user.email, password } });
+  assert.equal(login.status, 200);
+  const refreshToken = login.json.refreshToken;
+  assert.ok(refreshToken, "a refresh token was issued");
+  await prisma.user.update({ where: { id: user.id }, data: { accessExpiresAt: new Date(Date.now() - 1000) } });
+  const refreshed = await call("POST", "/api/auth/refresh", { body: { refreshToken } });
+  assert.equal(refreshed.status, 403);
+  assert.equal(refreshed.json.code, "AUTH_USER_INACTIVE", "refused because the account expired, not because of token replay");
+  const session = await prisma.authSession.findFirst({ where: { userId: user.id }, orderBy: { createdAt: "desc" } });
+  assert.ok(session.revokedAt, "the session is revoked");
+});
