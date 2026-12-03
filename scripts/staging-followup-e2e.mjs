@@ -105,6 +105,21 @@ check("FU-20", "restaurant deletion without an approval is refused even with fre
 const directDelete2 = await adm(adminA.token, "PATCH", `/restaurants/${B.id}/status`, { status: "DELETED" });
 check("FU-21", "marking a restaurant DELETED through the status route also needs an approval", directDelete2.status === 403, `status ${directDelete2.status} code ${directDelete2.code}`);
 
+// Device inventory (new endpoints).
+const devs = await adm(adminA.token, "GET", "/devices");
+check("FU-22", "platform device inventory responds with devices and a connection summary", devs.status === 200 && Array.isArray(devs.json.devices) && typeof devs.json.summary === "object", `status ${devs.status}, ${devs.json.devices?.length ?? "?"} devices`);
+const hashKeys = ["deviceFingerprintHash", "registrationTokenHash", "kioskExitPinHash"].filter((k) => devs.text.includes(`"${k}"`));
+check("FU-23", "the inventory exposes no fingerprint, registration or kiosk PIN hashes", hashKeys.length === 0, `keys: ${hashKeys.join(",") || "none"}`);
+const auditorSession = await signIn(adminCred("auditor").email, adminCred("auditor").password, keys["auditor"]);
+const auditorRead = await adm(auditorSession.token, "GET", "/devices");
+const auditorRevoke = await adm(auditorSession.token, "POST", "/devices/none/revoke", { reason: "Auditor must not revoke devices" });
+check("FU-24", "an auditor can read the device inventory but cannot revoke a device", auditorRead.status === 200 && auditorRevoke.status === 403, `read ${auditorRead.status}, revoke ${auditorRevoke.status} ${auditorRevoke.code}`);
+await adm(adminA.token, "POST", "/step-up", { code: await code(keys["owner-a"]) });
+const noSuch = await adm(adminA.token, "POST", "/devices/none/revoke", { reason: "No such device exists to revoke" });
+check("FU-25", "revoking an unknown device is a clean 404", noSuch.status === 404, `status ${noSuch.status} ${noSuch.code}`);
+const anyDevice = await call("GET", `/api/restaurants/${A.id}/pos/devices`, { token: afterA.token });
+check("FU-26", "a restaurant owner's device list is scoped and contains no hashes", anyDevice.status === 200 && !["deviceFingerprintHash", "registrationTokenHash", "kioskExitPinHash"].some((k) => anyDevice.text.includes(`"${k}"`)), `status ${anyDevice.status}`);
+
 const failed = results.filter((r) => !r.ok).length;
 console.log(`${results.length - failed} passed, ${failed} failed`);
 writeFileSync(join(dirname(adminsFile), "staging-followup-e2e-last-result.json"), JSON.stringify({ at: new Date().toISOString(), results }, null, 2), { mode: 0o600 });

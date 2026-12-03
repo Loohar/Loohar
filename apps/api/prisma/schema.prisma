@@ -1736,6 +1736,11 @@ model PosDevice {
   cashDrawerId          String?
   cardPaymentsEnabled   Boolean           @default(false)
   lastSeenAt            DateTime?
+  assetTag              String?
+  appVersion            String?
+  platform              String?
+  osVersion             String?
+  lastHeartbeatAt       DateTime?
   registeredByUserId    String?
   revokedAt             DateTime?
   settingsJson          Json?
@@ -1750,6 +1755,8 @@ model PosDevice {
   updatedAt             DateTime          @updatedAt
 
   @@unique([restaurantId, deviceFingerprintHash])
+  @@unique([restaurantId, assetTag])
+  @@index([lastHeartbeatAt])
   @@index([restaurantId, status])
   @@index([restaurantId, deviceType])
   @@index([locationId])

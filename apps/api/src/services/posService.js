@@ -24,6 +24,7 @@ import {
   validatePosOfflinePricingSnapshot
 } from "../../../shared/posOfflinePricing.js";
 import { DEVICE_TYPE_USAGE_LIMIT, POS_SESSION_DEVICE_TYPES, deviceTypesForUsageLimit } from "../../../shared/planEntitlements.js";
+import { parseAssetTag } from "./deviceFleetService.js";
 
 export const POS_PERMISSION = {
   ACCESS: "POS_ACCESS",
@@ -2741,6 +2742,7 @@ export async function updatePosDevice({ restaurantId, user, deviceId, body }) {
       locationId: body?.locationId === undefined ? undefined : locationId,
       cashDrawerId,
       cardPaymentsEnabled: body?.cardPaymentsEnabled === undefined ? undefined : Boolean(body.cardPaymentsEnabled),
+      assetTag: parseAssetTag(body?.assetTag),
       revokedAt: body?.status === "REVOKED" ? new Date() : undefined
     }
   }));

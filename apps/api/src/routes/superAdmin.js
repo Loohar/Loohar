@@ -14,6 +14,7 @@ import { clearMfa } from "../services/mfaService.js";
 import { sendAccountSetupEmail } from "../services/accountAccessService.js";
 import { ADMIN_ROLES, stepUpIsFresh, STEP_UP_WINDOW_MS as STEP_UP_MS, APPROVAL_ACTIONS, APPROVAL_TTL_MS, detailHash, effectiveAdminRole, enforceAdminPolicy } from "../services/adminAccess.js";
 import { verifyMfaForUser } from "../services/mfaService.js";
+import { listFleet, revokeDeviceByAdmin } from "../services/deviceFleetService.js";
 import { endSupportSession, listSupportSessions, startSupportSession } from "../services/supportSessionService.js";
 import { revokeAllUserSessions, revokeRestaurantSessions } from "../services/authSessionService.js";
 import { DNS_TARGET, ensureDomain, ensureWebsiteSettings } from "../services/websiteService.js";
@@ -583,6 +584,20 @@ async function openSupportSession(req, res, next) {
 }
 router.post("/restaurants/:restaurantId/support-sessions", openSupportSession);
 router.post("/restaurants/:restaurantId/impersonate", openSupportSession);
+router.get("/devices", async (req, res, next) => {
+  try {
+    const status = ["PENDING", "ACTIVE", "SUSPENDED", "REVOKED"].includes(String(req.query.status || "")) ? String(req.query.status) : undefined;
+    res.json(await listFleet({ restaurantId: req.query.restaurantId ? String(req.query.restaurantId) : undefined, status }));
+  } catch (error) { next(error); }
+});
+router.post("/devices/:deviceId/revoke", async (req, res, next) => {
+  try {
+    res.json({ device: await revokeDeviceByAdmin({ deviceId: req.params.deviceId, adminUserId: req.user.id, reason: req.body?.reason }) });
+  } catch (error) {
+    if (error.status && error.code) return res.status(error.status).json({ error: error.message, code: error.code });
+    next(error);
+  }
+});
 router.get("/support-sessions", async (req, res, next) => {
   try {
     res.json({ supportSessions: await listSupportSessions({ restaurantId: req.query.restaurantId ? String(req.query.restaurantId) : undefined }) });

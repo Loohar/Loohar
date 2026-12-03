@@ -69,6 +69,8 @@ export const ROUTE_POLICY = [
   rule("PATCH", `/${T}/[^/]+/status`, "tenants.suspend", { stepUp: true, approval: (req) => (req.body?.status === "DELETED" ? { action: "restaurant.delete", permission: "tenants.delete" } : null) }),
   rule("DELETE", `/${T}/[^/]+`, "tenants.delete", { stepUp: true, approval: () => ({ action: "restaurant.delete", permission: "tenants.delete" }) }),
   rule("POST", `/${T}/[^/]+/(?:support-sessions|impersonate)`, "support.open", { stepUp: () => process.env.ADMIN_SUPPORT_STEP_UP === "true" }),
+  rule("GET", "/devices", "devices.read"),
+  rule("POST", "/devices/[^/]+/revoke", "devices.manage", { stepUp: true }),
   rule("GET", "/support-sessions", "audit.read"),
   rule("POST", "/support-sessions/[^/]+/end", "support.open"),
   rule("POST", "/users/[^/]+/(?:mfa/reset|reset-password)", "security.manage", { stepUp: true }),

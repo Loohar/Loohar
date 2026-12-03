@@ -27,6 +27,7 @@ app.use(express.json({ limit: "1mb" }));
 app.use("/api/auth", (await import("../apps/api/src/routes/auth.js")).default);
 const adminRouter = (await import("../apps/api/src/routes/superAdmin.js")).default;
 app.use("/api/admin", adminRouter);
+app.use("/api/restaurants", (await import("../apps/api/src/routes/pos.js")).default);
 app.use("/api/restaurants", (await import("../apps/api/src/routes/restaurant.js")).default);
 app.use(errorHandler);
 
@@ -254,4 +255,115 @@ test("audit log responses select explicit fields: no personal or authentication 
     const text = JSON.stringify(logs.json);
     for (const key of ["passwordHash", "mfaSecret", "mfaPendingSecret", "tokenHash", "codeHash", "phone", "lastLoginAt", "mfaEnabled"]) assert.ok(!text.includes(`"${key}"`), `${key} is not in audit responses`);
   }
+});
+
+
+// ---- Device fleet: inventory, heartbeat, connection state, revocation, isolation ----
+const fleet = await import("../apps/api/src/services/deviceFleetService.js");
+const { signPosSessionToken } = await import("../apps/api/src/utils/tokens.js");
+async function makeDevice(restaurantId, name, extra = {}) {
+  return prisma.posDevice.create({ data: { restaurantId, name, deviceType: "MAIN_TERMINAL", status: "ACTIVE", deviceFingerprintHash: `${run}-${name}`, registrationTokenHash: "secret-registration-hash", kioskExitPinHash: "secret-pin-hash", ...extra } });
+}
+async function posHeaders(owner, restaurantId, device) {
+  const session = await prisma.authSession.findFirst({ where: { userId: owner.id, revokedAt: null }, orderBy: { createdAt: "desc" } });
+  const staff = await prisma.restaurantStaff.findFirst({ where: { userId: owner.id, restaurantId } });
+  const token = signPosSessionToken({ userId: owner.id, restaurantId, staffId: staff.id, deviceId: device.id, locationId: null, sessionId: session.id });
+  return { "x-loohar-pos-session": token, "x-loohar-device-id": device.id };
+}
+
+test("connection state is derived from the last report: online, stale, offline, never seen, inactive", () => {
+  const now = Date.now();
+  assert.equal(fleet.connectionState({ status: "ACTIVE", lastHeartbeatAt: new Date(now - 60_000) }, now), "ONLINE");
+  assert.equal(fleet.connectionState({ status: "ACTIVE", lastSeenAt: new Date(now - 10 * 60_000) }, now), "STALE");
+  assert.equal(fleet.connectionState({ status: "ACTIVE", lastHeartbeatAt: new Date(now - 60 * 60_000) }, now), "OFFLINE");
+  assert.equal(fleet.connectionState({ status: "ACTIVE" }, now), "NEVER_SEEN");
+  assert.equal(fleet.connectionState({ status: "REVOKED", lastHeartbeatAt: new Date(now) }, now), "INACTIVE");
+});
+
+test("a register reports its version and platform; only its own row changes; bad input is refused", async () => {
+  const one = await makeDevice(made.r1.id, "reg-one");
+  const two = await makeDevice(made.r2.id, "reg-two");
+  const headers = await posHeaders(made.owner, made.r1.id, one);
+  const call = async (body, extra = {}) => { const r = await fetch(`${base}/api/restaurants/${made.r1.id}/pos/devices/heartbeat`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${made.owner.token}`, ...headers, ...extra }, body: JSON.stringify(body) }); return { status: r.status, json: await r.json().catch(() => ({})) }; };
+  const ok = await call({ appVersion: "1.0.242", platform: "ios", osVersion: "26.2" });
+  assert.equal(ok.status, 200, JSON.stringify(ok.json));
+  assert.equal(ok.json.device.connection, "ONLINE");
+  assert.equal(ok.json.device.appVersion, "1.0.242");
+  assert.ok(!JSON.stringify(ok.json).includes("secret-"), "no hashes in the response");
+  assert.equal((await prisma.posDevice.findUnique({ where: { id: two.id } })).lastHeartbeatAt, null, "another restaurant's device is untouched");
+  assert.equal((await call({ platform: "windows" })).status, 400);
+  assert.equal((await call({ appVersion: "<script>" })).status, 400);
+  const otherDevice = await call({ appVersion: "9.9" }, { "x-loohar-device-id": two.id });
+  assert.equal(otherDevice.status, 401, "a session for one device cannot report as another");
+  assert.equal((await prisma.posDevice.findUnique({ where: { id: two.id } })).appVersion, null);
+});
+
+test("restaurant device list is scoped to the restaurant and never contains hashes", async () => {
+  const list = await call("GET", `/api/restaurants/${made.r1.id}/pos/devices`, { token: made.owner.token });
+  assert.equal(list.status, 200, list.text);
+  assert.ok(list.json.devices.length >= 1 && list.json.devices.every((d) => d.restaurantId === made.r1.id));
+  for (const key of ["deviceFingerprintHash", "registrationTokenHash", "kioskExitPinHash", "secret-"]) assert.ok(!list.text.includes(key), `${key} must not be returned`);
+  assert.ok(list.json.devices.every((d) => ["ONLINE", "STALE", "OFFLINE", "NEVER_SEEN", "INACTIVE"].includes(d.connection)));
+  const cross = await call("GET", `/api/restaurants/${made.r2.id}/pos/devices`, { token: made.owner.token });
+  assert.ok([403, 404].includes(cross.status), `another restaurant's devices: ${cross.status}`);
+});
+
+test("the platform inventory lists every restaurant's devices with a summary; roles decide who can read and revoke", async () => {
+  const roles = {};
+  const { createAuthSession } = await import("../apps/api/src/services/authSessionService.js");
+  const { signAccessToken } = await import("../apps/api/src/utils/tokens.js");
+  const stubReq = { headers: {}, ip: "127.0.0.1", get: () => "" };
+  for (const role of ["PLATFORM_OWNER", "TECHNICAL_SUPPORT", "AUDITOR", "DEVICE_ADMIN", "FINANCIAL_OPERATIONS", "ONBOARDING"]) {
+    const user = await prisma.user.create({ data: { email: `fleet-${role.toLowerCase()}-${run}@example.test`, name: `fleet ${role}`, role: "SUPER_ADMIN", adminRole: role, status: "ACTIVE", passwordHash: "unused", mfaEnabled: true, mfaSetupStatus: "ENABLED", passwordChangedAt: new Date() } });
+    const { session } = await createAuthSession({ user, req: stubReq, mfaVerifiedAt: new Date() });
+    roles[role] = { id: user.id, token: signAccessToken(user, session) };
+  }
+  const owner = roles.PLATFORM_OWNER;
+  const all = await A(owner.token, "GET", "/devices");
+  assert.equal(all.status, 200);
+  assert.ok(new Set(all.json.devices.map((d) => d.restaurantId)).size >= 2, "spans restaurants");
+  assert.ok(all.json.devices.every((d) => d.restaurant?.name), "carries the restaurant name");
+  assert.ok(typeof all.json.summary === "object");
+  for (const key of ["deviceFingerprintHash", "registrationTokenHash", "kioskExitPinHash", "secret-"]) assert.ok(!all.text.includes(key), `${key} must not be returned`);
+  const onlyOne = await A(owner.token, "GET", `/devices?restaurantId=${made.r1.id}`);
+  assert.ok(onlyOne.json.devices.every((d) => d.restaurantId === made.r1.id));
+  for (const role of ["TECHNICAL_SUPPORT", "AUDITOR", "DEVICE_ADMIN"]) assert.equal((await A(roles[role].token, "GET", "/devices")).status, 200, `${role} can read`);
+  for (const role of ["FINANCIAL_OPERATIONS", "ONBOARDING"]) assert.equal((await A(roles[role].token, "GET", "/devices")).status, 403, `${role} cannot read`);
+  assert.equal((await A(roles.TECHNICAL_SUPPORT.token, "POST", "/devices/x/revoke", { reason: "support must not revoke devices" })).status, 403);
+  assert.equal((await A(roles.AUDITOR.token, "POST", "/devices/x/revoke", { reason: "auditor must not revoke devices" })).status, 403);
+});
+
+test("an administrator can revoke a device with a reason and a fresh step-up; the register stops working at once and the action is audited", async () => {
+  const target = await makeDevice(made.r1.id, "reg-revoke");
+  const headers = await posHeaders(made.owner, made.r1.id, target);
+  const beat = () => fetch(`${base}/api/restaurants/${made.r1.id}/pos/devices/heartbeat`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${made.owner.token}`, ...headers }, body: JSON.stringify({ appVersion: "1.0" }) });
+  assert.equal((await beat()).status, 200);
+  const deviceAdmin = admins.DEVICE_ADMIN;
+  await prisma.authSession.updateMany({ where: { userId: deviceAdmin.id, revokedAt: null }, data: { mfaVerifiedAt: new Date(Date.now() - 20 * 60_000) } });
+  const stale = await A(deviceAdmin.token, "POST", `/devices/${target.id}/revoke`, { reason: "Lost terminal reported by the restaurant" });
+  assert.equal(stale.status, 403);
+  assert.equal(stale.json.code, "ADMIN_STEP_UP_REQUIRED");
+  await prisma.authSession.updateMany({ where: { userId: deviceAdmin.id, revokedAt: null }, data: { mfaVerifiedAt: new Date() } });
+  const noReason = await A(deviceAdmin.token, "POST", `/devices/${target.id}/revoke`, { reason: "short" });
+  assert.equal(noReason.status, 400);
+  const done = await A(deviceAdmin.token, "POST", `/devices/${target.id}/revoke`, { reason: "Lost terminal reported by the restaurant" });
+  assert.equal(done.status, 200, JSON.stringify(done.json));
+  const row = await prisma.posDevice.findUnique({ where: { id: target.id } });
+  assert.equal(row.status, "REVOKED");
+  assert.ok(row.revokedAt);
+  const after = await beat();
+  assert.equal(after.status, 401, "a revoked register's session no longer works");
+  const audit = await prisma.auditLog.findFirst({ where: { action: "device.revoked.by_admin", entityId: target.id } });
+  assert.ok(audit && audit.actorUserId === deviceAdmin.id, "the real administrator is recorded");
+  assert.equal((await A(deviceAdmin.token, "POST", "/devices/does-not-exist/revoke", { reason: "No such device exists here" })).status, 404);
+});
+
+test("asset tags are unique within a restaurant, reusable across restaurants, and validated", async () => {
+  assert.equal(fleet.parseAssetTag("LH-0001"), "LH-0001");
+  assert.equal(fleet.parseAssetTag(""), null);
+  assert.equal(fleet.parseAssetTag(undefined), undefined);
+  assert.throws(() => fleet.parseAssetTag("bad tag!"), /Asset tag/);
+  await makeDevice(made.r1.id, "tag-a", { assetTag: `${run}-T1` });
+  await assert.rejects(() => makeDevice(made.r1.id, "tag-b", { assetTag: `${run}-T1` }), "duplicate in one restaurant");
+  await makeDevice(made.r2.id, "tag-c", { assetTag: `${run}-T1` });
 });

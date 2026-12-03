@@ -5,6 +5,7 @@ import { prisma } from "../config/prisma.js";
 import { forbidInSupportSession, requireAuth } from "../middleware/auth.js";
 import { featureGuard } from "../middleware/entitlements.js";
 import { requirePosSession } from "../middleware/posSession.js";
+import { DEVICE_PUBLIC_SELECT, publicDevice, recordHeartbeat, withConnection } from "../services/deviceFleetService.js";
 import {
   cancelTerminalPayment,
   collectTerminalPayment,
@@ -661,10 +662,21 @@ router.get("/:restaurantId/pos/devices", posReadLimiter, async (req, res, next) 
   try {
     const devices = await prisma.posDevice.findMany({
       where: { restaurantId: req.resolvedRestaurantId },
+      select: DEVICE_PUBLIC_SELECT,
       orderBy: { updatedAt: "desc" }
     });
-    res.json({ devices });
+    res.json({ devices: devices.map((device) => withConnection(device)) });
   } catch (error) {
+    next(error);
+  }
+});
+
+router.post("/:restaurantId/pos/devices/heartbeat", posReadLimiter, requirePosSession, async (req, res, next) => {
+  try {
+    const device = await recordHeartbeat({ restaurantId: req.resolvedRestaurantId, deviceId: req.posSession.deviceId, body: req.body });
+    res.json({ device: withConnection(device), serverTime: new Date().toISOString() });
+  } catch (error) {
+    if (error.status && error.code) return res.status(error.status).json({ error: error.message, code: error.code });
     next(error);
   }
 });
@@ -677,7 +689,7 @@ router.post("/:restaurantId/pos/devices", async (req, res, next) => {
       body: req.body,
       fingerprint: deviceContext(req).fingerprint
     });
-    res.status(201).json({ device });
+    res.status(201).json({ device: publicDevice(device) });
   } catch (error) {
     next(error);
   }
@@ -691,7 +703,7 @@ router.patch("/:restaurantId/pos/devices/:deviceId", async (req, res, next) => {
       deviceId: req.params.deviceId,
       body: req.body
     });
-    res.json({ device });
+    res.json({ device: publicDevice(device) });
   } catch (error) {
     next(error);
   }
