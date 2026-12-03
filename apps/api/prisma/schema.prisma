@@ -523,6 +523,7 @@ model Restaurant {
   tenantPurpose        TenantPurpose              @default(TEST)
   searchIndexingAuthorized Boolean                @default(false)
   purposeChanges       TenantPurposeChange[]
+  supportSessions      SupportSession[]
   deliveryFeeCents    Int                        @default(399)
   deliveryZoneJson    Json?
   loyaltySettingsJson Json?
@@ -1469,6 +1470,25 @@ model RestaurantRefund {
   @@index([restaurantId])
   @@index([orderPaymentId])
   @@index([providerRefundId])
+}
+
+model SupportSession {
+  id            String     @id @default(cuid())
+  restaurantId  String
+  adminUserId   String
+  targetUserId  String
+  authSessionId String?
+  reason        String
+  ticketRef     String?
+  startedAt     DateTime   @default(now())
+  expiresAt     DateTime
+  endedAt       DateTime?
+  endedByUserId String?
+  endReason     String?
+  restaurant    Restaurant @relation(fields: [restaurantId], references: [id])
+
+  @@index([restaurantId, startedAt])
+  @@index([adminUserId, startedAt])
 }
 
 model TenantPurposeChange {

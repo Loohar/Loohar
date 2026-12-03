@@ -129,23 +129,24 @@ test("a restaurant owner cannot suspend, delete or edit tenants", async () => {
 });
 
 test("impersonation is a short, audited support session that cannot change account security", async () => {
-  const started = await call("POST", `/api/admin/restaurants/${ctx.restaurant.id}/impersonate`, { token: ctx.superToken });
-  assert.equal(started.status, 200);
+  const started = await call("POST", `/api/admin/restaurants/${ctx.restaurant.id}/impersonate`, { token: ctx.superToken, body: { reason: "Owner asked for help with settings", ticketRef: "SUP-1" } });
+  assert.equal(started.status, 201);
   assert.equal(started.body.refreshToken, null, "an impersonated session cannot be refreshed");
   const lifetimeMs = new Date(started.body.expiresAt).getTime() - Date.now();
   assert.ok(lifetimeMs > 0 && lifetimeMs <= 31 * 60_000, `impersonation expires quickly (${Math.round(lifetimeMs / 60000)} minutes)`);
   assert.equal(started.body.impersonatedUser.id, ctx.owner.id);
   assert.equal("passwordHash" in started.body.impersonatedUser, false, "no password material is returned");
 
-  const audit = await prisma.auditLog.findFirst({ where: { action: "impersonation.started", entityId: ctx.owner.id }, orderBy: { createdAt: "desc" } });
+  const audit = await prisma.auditLog.findFirst({ where: { action: "support.session.started", restaurantId: ctx.restaurant.id }, orderBy: { createdAt: "desc" } });
   assert.ok(audit, "impersonation is recorded");
   assert.equal(audit.actorUserId, ctx.superAdmin.id, "the audit names the acting super admin");
+  assert.equal(audit.metadataJson.targetUserId, ctx.owner.id);
 
   // The borrowed session can read the tenant, but must not be able to change account security.
   const impersonatedToken = started.body.accessToken;
   const enrollment = await call("POST", "/api/auth/mfa/enroll/start", { token: impersonatedToken });
   assert.equal(enrollment.status, 403, "an impersonated session cannot start MFA enrollment");
-  assert.equal(enrollment.body.code, "AUTH_IMPERSONATION_ACCOUNT_SETUP_FORBIDDEN");
+  assert.equal(enrollment.body.code, "SUPPORT_SESSION_ACTION_FORBIDDEN");
 
   const cashier = await call("POST", `/api/restaurants/${ctx.restaurant.id}/employees`, {
     token: impersonatedToken,

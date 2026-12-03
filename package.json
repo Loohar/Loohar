@@ -292,7 +292,8 @@
     "test:restaurant-separation-db": "node scripts/restaurant-separation-db-test.mjs",
     "test:checkout-customer-binding-db": "node --experimental-test-module-mocks --test scripts/checkout-customer-binding-db-test.mjs",
     "test:native-ui": "node scripts/test-native-ui.mjs",
-    "test:android-ui": "node scripts/test-android-ui.mjs"
+    "test:android-ui": "node scripts/test-android-ui.mjs",
+    "test:support-session-db": "node scripts/support-session-db-test.mjs"
   },
   "devDependencies": {
     "jsqr": "^1.4.0",

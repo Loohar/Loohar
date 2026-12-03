@@ -1,6 +1,6 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
-import App, { NativeUpdateNotice } from "./App.jsx";
+import App, { NativeUpdateNotice, SupportSessionBanner } from "./App.jsx";
 import { attachSecureStore, memoryOnlySecureStore } from "./shared/browserStorage.js";
 import { ensureNativeStartPath, isNativeApp } from "./shared/nativeApp.js";
 import "./styles/index.css";
@@ -11,6 +11,7 @@ function renderApp() {
       <App />
       {/* Outside App so it survives every route and never depends on which surface is showing. */}
       <NativeUpdateNotice />
+      <SupportSessionBanner />
     </React.StrictMode>
   );
 }

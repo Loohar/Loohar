@@ -301,12 +301,12 @@ test("an impersonation session cannot enroll MFA or change the target's password
   const { secret } = await enroll(superAdmin);
   const adminSession = await call("POST", "/api/auth/mfa/verify", { body: { mfaToken: (await login(superAdmin)).body.mfaToken, code: codeFor(secret, 1) } });
   await makeUser("owner-imp", "RESTAURANT_OWNER");
-  const imp = await call("POST", `/api/admin/restaurants/${restaurant.id}/impersonate`, { token: adminSession.body.accessToken });
-  assert.equal(imp.status, 200);
+  const imp = await call("POST", `/api/admin/restaurants/${restaurant.id}/impersonate`, { token: adminSession.body.accessToken, body: { reason: "Testing support session limits" } });
+  assert.equal(imp.status, 201);
   assert.equal(imp.body.refreshToken, null);
   const enrollStart = await call("POST", "/api/auth/mfa/enroll/start", { token: imp.body.accessToken });
   const password = await call("POST", "/api/auth/change-password", { token: imp.body.accessToken, body: { newPassword: "Hijack-Password-2026-Loohar!" } });
-  assert.ok([403].includes(enrollStart.status) && enrollStart.body.code === "AUTH_IMPERSONATION_ACCOUNT_SETUP_FORBIDDEN", JSON.stringify(enrollStart));
+  assert.ok([403].includes(enrollStart.status) && enrollStart.body.code === "SUPPORT_SESSION_ACTION_FORBIDDEN", JSON.stringify(enrollStart));
   assert.equal(password.status, 403);
 });
 

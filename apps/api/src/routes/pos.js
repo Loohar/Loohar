@@ -2,7 +2,7 @@ import express from "express";
 import rateLimit from "express-rate-limit";
 import { FEATURE } from "../config/entitlements.js";
 import { prisma } from "../config/prisma.js";
-import { requireAuth } from "../middleware/auth.js";
+import { forbidInSupportSession, requireAuth } from "../middleware/auth.js";
 import { featureGuard } from "../middleware/entitlements.js";
 import { requirePosSession } from "../middleware/posSession.js";
 import {
@@ -512,7 +512,7 @@ router.post("/:restaurantId/pos/payments/cash", requirePosSession, async (req, r
   }
 });
 
-router.post("/:restaurantId/pos/payments/cash/refund", requirePosSession, async (req, res, next) => {
+router.post("/:restaurantId/pos/payments/cash/refund", forbidInSupportSession, requirePosSession, async (req, res, next) => {
   try {
     const result = await refundCashPayment({
       restaurantId: req.resolvedRestaurantId,
@@ -531,7 +531,7 @@ router.post("/:restaurantId/pos/payments/cash/refund", requirePosSession, async 
   }
 });
 
-router.post("/:restaurantId/pos/corrections/note", requirePosSession, async (req, res, next) => {
+router.post("/:restaurantId/pos/corrections/note", forbidInSupportSession, requirePosSession, async (req, res, next) => {
   try {
     const result = await addCorrectionNote({
       restaurantId: req.resolvedRestaurantId,

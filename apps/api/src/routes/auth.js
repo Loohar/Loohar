@@ -3,7 +3,8 @@ import { Router } from "express";
 import rateLimit from "express-rate-limit";
 import { z } from "zod";
 import { prisma } from "../config/prisma.js";
-import { authError, requireAuth, requireAuthForAccountSetup } from "../middleware/auth.js";
+import { authError, forbidInSupportSession, requireAuth, requireAuthForAccountSetup } from "../middleware/auth.js";
+import { endSupportSession } from "../services/supportSessionService.js";
 import { validate } from "../middleware/validate.js";
 import { recordAudit, signInSource } from "../services/auditService.js";
 import {
@@ -384,7 +385,7 @@ router.post("/demo-login", loginLimiter, validate(demoLoginSchema), async (req, 
   }
 });
 
-router.post("/change-password", passwordLimiter, requireAuthForAccountSetup, async (req, res, next) => {
+router.post("/change-password", passwordLimiter, requireAuthForAccountSetup, forbidInSupportSession, async (req, res, next) => {
   try {
     if (rejectImpersonatedAccountSetup(req, res)) return;
     // Outside a required change of a temporary password, prove knowledge of the current password
@@ -577,7 +578,7 @@ router.post("/logout", async (req, res, next) => {
   }
 });
 
-router.post("/logout-all-devices", requireAuthForAccountSetup, async (req, res, next) => {
+router.post("/logout-all-devices", requireAuthForAccountSetup, forbidInSupportSession, async (req, res, next) => {
   try {
     const user = await prisma.user.update({
       where: { id: req.user.id },
@@ -599,10 +600,24 @@ router.post("/logout-all-devices", requireAuthForAccountSetup, async (req, res, 
   }
 });
 
+// Either side can end a support session: the restaurant user inside it, or the administrator.
+router.post("/support-session/end", requireAuthForAccountSetup, async (req, res, next) => {
+  try {
+    if (!req.user.supportSessionId) return res.status(409).json({ error: "This is not a support session.", code: "SUPPORT_SESSION_NOT_ACTIVE" });
+    await endSupportSession({ supportSessionId: req.user.supportSessionId, endedByUserId: req.user.id, endReason: "ended from the restaurant screen" });
+    res.json({ ended: true });
+  } catch (error) { next(error); }
+});
+
 router.get("/me", requireAuthForAccountSetup, async (req, res, next) => {
   try {
     authDiagnostic("auth.me.success", { userId: req.user.id, role: req.user.role });
-    res.json({ user: publicUser(req.user), memberships: await membershipsForUser(req.user) });
+    let supportSession = null;
+    if (req.user.supportSessionId) {
+      const record = await prisma.supportSession.findUnique({ where: { id: req.user.supportSessionId } });
+      if (record) supportSession = { id: record.id, reason: record.reason, ticketRef: record.ticketRef, startedAt: record.startedAt, expiresAt: record.expiresAt };
+    }
+    res.json({ user: publicUser(req.user), memberships: await membershipsForUser(req.user), supportSession });
   } catch (error) {
     authDiagnostic("auth.me.failed", { userId: req.user?.id, reason: error.name || "unknown" });
     next(error);
@@ -656,7 +671,7 @@ function rejectImpersonatedAccountSetup(req, res) {
   return true;
 }
 
-router.post("/mfa/enroll/start", mfaLimiter, requireAuthForAccountSetup, async (req, res, next) => {
+router.post("/mfa/enroll/start", mfaLimiter, requireAuthForAccountSetup, forbidInSupportSession, async (req, res, next) => {
   try {
     if (rejectImpersonatedAccountSetup(req, res)) return;
     const enrollment = await startMfaEnrollment({ userId: req.user.id });
@@ -667,7 +682,7 @@ router.post("/mfa/enroll/start", mfaLimiter, requireAuthForAccountSetup, async (
   }
 });
 
-router.post("/mfa/enroll/confirm", mfaLimiter, requireAuthForAccountSetup, async (req, res, next) => {
+router.post("/mfa/enroll/confirm", mfaLimiter, requireAuthForAccountSetup, forbidInSupportSession, async (req, res, next) => {
   try {
     if (rejectImpersonatedAccountSetup(req, res)) return;
     // Binding an authenticator is a takeover-sensitive change: prove the password again, so a stolen
@@ -690,7 +705,7 @@ router.post("/mfa/enroll/confirm", mfaLimiter, requireAuthForAccountSetup, async
   }
 });
 
-router.post("/mfa/recovery-codes/regenerate", mfaLimiter, requireAuth, async (req, res, next) => {
+router.post("/mfa/recovery-codes/regenerate", mfaLimiter, requireAuth, forbidInSupportSession, async (req, res, next) => {
   try {
     const { recoveryCodes } = await regenerateRecoveryCodes({ userId: req.user.id, code: req.body?.code });
     await recordAudit({ action: "mfa.recovery_codes.regenerated", entityType: "User", entityId: req.user.id, actorUserId: req.user.id, restaurantId: req.user.restaurantId || null }).catch(() => {});
@@ -700,7 +715,7 @@ router.post("/mfa/recovery-codes/regenerate", mfaLimiter, requireAuth, async (re
   }
 });
 
-router.post("/mfa/disable", mfaLimiter, requireAuth, async (req, res, next) => {
+router.post("/mfa/disable", mfaLimiter, requireAuth, forbidInSupportSession, async (req, res, next) => {
   try {
     if (mfaEnforcementEnabled() && roleRequiresMfa(req.user.role)) {
       return authError(res, 403, "AUTH_MFA_REQUIRED_FOR_ROLE", "MFA is required for this role and cannot be turned off. Contact the platform owner to reset it.");

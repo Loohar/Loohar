@@ -12,7 +12,8 @@ import { indexingBlockers, isRestaurantIndexable } from "../services/searchIndex
 import adminFinancialRoutes from "./adminFinancials.js";
 import { clearMfa } from "../services/mfaService.js";
 import { sendAccountSetupEmail } from "../services/accountAccessService.js";
-import { createAuthSession, revokeAllUserSessions, revokeRestaurantSessions } from "../services/authSessionService.js";
+import { endSupportSession, listSupportSessions, startSupportSession } from "../services/supportSessionService.js";
+import { revokeAllUserSessions, revokeRestaurantSessions } from "../services/authSessionService.js";
 import { DNS_TARGET, ensureDomain, ensureWebsiteSettings } from "../services/websiteService.js";
 import { domainInfoForRestaurant, domainUpdateDataForRestaurant } from "../services/domainService.js";
 import { maskEmail, normalizeEmail } from "../utils/authSecurity.js";
@@ -462,33 +463,33 @@ router.delete("/tenants/:businessId", async (req, res, next) => {
   return updateBusinessStatus(req, res, next);
 });
 
-router.post("/restaurants/:restaurantId/impersonate", async (req, res, next) => {
+// Support sessions (replace silent impersonation). A reason is mandatory; the owner can see it.
+async function openSupportSession(req, res, next) {
   try {
-    const user = await prisma.user.findFirst({
-      where: { restaurantId: req.params.restaurantId, role: { in: ["TENANT_OWNER", "RESTAURANT_ADMIN", "RESTAURANT_OWNER", "RESTAURANT_MANAGER"] } },
-      include: { restaurant: { select: { slug: true, name: true, businessName: true } } }
-    });
-    if (!user) return res.status(404).json({ error: "No restaurant admin found" });
-    if (!["ACTIVE", "PASSWORD_RESET_REQUIRED"].includes(user.status || "ACTIVE")) return res.status(409).json({ error: "The restaurant admin account is not active", code: "IMPERSONATION_TARGET_INACTIVE" });
-    // Impersonation is a short support session: no refresh token, 30-minute lifetime, and marked
-    // with the acting Super Admin. It inherits MFA assurance from the Super Admin's own session.
-    const { session } = await createAuthSession({
-      user,
-      req,
-      expiresAt: new Date(Date.now() + 30 * 60_000),
-      mfaVerifiedAt: req.user.sessionMfaVerifiedAt || null,
-      sessionMetadata: { impersonatedByUserId: req.user.id, impersonation: true }
-    });
-    await recordAudit({ actorUserId: req.user.id, restaurantId: req.params.restaurantId, action: "impersonation.started", entityType: "User", entityId: user.id, metadata: { sessionId: session.id, expiresAt: session.expiresAt } });
-    res.json({
-      accessToken: signAccessToken(user, session),
+    const { record, target, session } = await startSupportSession({ admin: req.user, restaurantId: req.params.restaurantId, body: req.body, req });
+    res.status(201).json({
+      accessToken: signAccessToken(target, session),
       refreshToken: null,
       expiresAt: session.expiresAt,
-      impersonatedUser: sanitizeUser(user)
+      impersonatedUser: sanitizeUser(target),
+      supportSession: { id: record.id, reason: record.reason, ticketRef: record.ticketRef, startedAt: record.startedAt, expiresAt: record.expiresAt }
     });
   } catch (error) {
     next(error);
   }
+}
+router.post("/restaurants/:restaurantId/support-sessions", openSupportSession);
+router.post("/restaurants/:restaurantId/impersonate", openSupportSession);
+router.get("/support-sessions", async (req, res, next) => {
+  try {
+    res.json({ supportSessions: await listSupportSessions({ restaurantId: req.query.restaurantId ? String(req.query.restaurantId) : undefined }) });
+  } catch (error) { next(error); }
+});
+router.post("/support-sessions/:supportSessionId/end", async (req, res, next) => {
+  try {
+    const record = await endSupportSession({ supportSessionId: req.params.supportSessionId, endedByUserId: req.user.id, endReason: req.body?.reason || "ended by administrator" });
+    res.json({ supportSession: record });
+  } catch (error) { next(error); }
 });
 
 router.post("/users/:userId/mfa/reset", async (req, res, next) => {

@@ -7848,7 +7848,12 @@ function AdminApp({ apiOnline, token, onImpersonate }) {
   async function impersonate(restaurant) {
     if (!apiOnline) return;
     try {
-      const payload = await api(`/api/admin/restaurants/${restaurant.id}/impersonate`, { method: "POST", token });
+      const reason = (window.prompt(`Why are you opening ${restaurant.businessName || restaurant.name}? The restaurant owner will see this. (10+ characters)`) || "").trim();
+      if (reason.length < 10) { setError("A reason of at least 10 characters is required to open a support session."); return; }
+      const ticketRef = (window.prompt("Support ticket reference (optional)") || "").trim();
+      const payload = await api(`/api/admin/restaurants/${restaurant.id}/support-sessions`, { method: "POST", token, body: { reason, ticketRef: ticketRef || undefined } });
+      try { window.sessionStorage.setItem(SUPPORT_BANNER_KEY, JSON.stringify(payload.supportSession)); } catch { /* the banner still shows from this page load */ }
+      window.dispatchEvent(new window.Event(SUPPORT_BANNER_EVENT));
       onImpersonate({ accessToken: payload.accessToken, refreshToken: payload.refreshToken, user: payload.impersonatedUser });
     } catch (impersonateError) {
       setError(impersonateError.message);
@@ -8037,7 +8042,7 @@ function AdminApp({ apiOnline, token, onImpersonate }) {
                             <button onClick={() => setSelectedTenant(tenantEditState(restaurant))}>Website Settings</button>
                             <button disabled={!apiOnline} onClick={() => manageDomain(restaurant)}>Manage Domain</button>
                             <a href={`/admin/business/${restaurant.id}/audit`}>Audit History</a>
-                            <button disabled={!apiOnline} onClick={() => impersonate(restaurant)}>Impersonate</button>
+                            <button disabled={!apiOnline} onClick={() => impersonate(restaurant)}>Open support session</button>
                             {["SUSPENDED", "DELETED"].includes(restaurant.status) ? <button disabled={!apiOnline} onClick={() => activateRestaurant(restaurant)}>Activate</button> : <button disabled={!apiOnline} onClick={() => suspendRestaurant(restaurant)}>Suspend</button>}
                             {planCodes.map((plan) => <button disabled={!apiOnline || planFor(restaurant) === plan} key={plan} onClick={() => assignPlan(restaurant, plan)}>Change Plan: {readable(plan)}</button>)}
                             <button disabled={!apiOnline || restaurant.status === "DELETED"} onClick={() => deleteRestaurant(restaurant)}>Delete Business</button>
@@ -15527,6 +15532,54 @@ function DiscoveryPage({ apiOnline }) {
 // tell a restaurant that a newer build exists. This is the whole of that: a dismissible line at the
 // bottom of the screen that opens the download. It never blocks anything, never auto-installs, and
 // is invisible in a browser.
+const SUPPORT_BANNER_KEY = "loohar_support_session";
+const SUPPORT_BANNER_EVENT = "loohar-support-session";
+
+// Shown on every screen while a Loohar administrator is acting inside this restaurant. It cannot be
+// dismissed, only ended, and it stops showing when the server ends or expires the session.
+export function SupportSessionBanner() {
+  const [session, setSession] = useState(null);
+  const [now, setNow] = useState(Date.now());
+
+  useEffect(() => {
+    const read = () => {
+      try { setSession(JSON.parse(window.sessionStorage.getItem(SUPPORT_BANNER_KEY) || "null")); } catch { setSession(null); }
+    };
+    read();
+    window.addEventListener(SUPPORT_BANNER_EVENT, read);
+    const tick = window.setInterval(() => setNow(Date.now()), 15000);
+    return () => { window.removeEventListener(SUPPORT_BANNER_EVENT, read); window.clearInterval(tick); };
+  }, []);
+
+  useEffect(() => {
+    if (!session) return;
+    const stillActive = new Date(session.expiresAt).getTime() > now;
+    if (!stillActive) {
+      try { window.sessionStorage.removeItem(SUPPORT_BANNER_KEY); } catch { /* nothing stored */ }
+      clearSession();
+      setSession(null);
+      navigateInApp("/login", { replace: true });
+    }
+  }, [session, now]);
+
+  if (!session) return null;
+  const minutes = Math.max(0, Math.ceil((new Date(session.expiresAt).getTime() - now) / 60000));
+  async function end() {
+    try { await api("/api/auth/support-session/end", { method: "POST", token: getStoredSession().token, authRetry: false, clearOnUnauthorized: false }); } catch { /* the session expires on its own */ }
+    try { window.sessionStorage.removeItem(SUPPORT_BANNER_KEY); } catch { /* nothing stored */ }
+    clearSession();
+    setSession(null);
+    navigateInApp("/login", { replace: true });
+  }
+  return (
+    <div role="status" style={{ position: "fixed", top: 0, left: 0, right: 0, zIndex: 100000, background: "#7c2d12", color: "#fff", padding: "8px 12px", display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", fontSize: 14 }}>
+      <strong>Loohar support session</strong>
+      <span style={{ flex: 1, minWidth: 180 }}>{session.reason}{session.ticketRef ? ` (${session.ticketRef})` : ""} · {minutes} min left · the owner can see this</span>
+      <button type="button" onClick={end} style={{ background: "#fff", color: "#7c2d12", border: 0, borderRadius: 6, padding: "6px 12px", fontWeight: 600 }}>End support session</button>
+    </div>
+  );
+}
+
 export function NativeUpdateNotice() {
   const [update, setUpdate] = useState(null);
 

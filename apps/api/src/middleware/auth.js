@@ -1,6 +1,7 @@
 import { isSessionExpired, loadSessionForAccessToken, revokeAuthSession, touchAuthSession } from "../services/authSessionService.js";
 import { mfaEnforcementEnabled, roleRequiresMfa } from "../services/mfaService.js";
 import { verifyAccessToken } from "../utils/tokens.js";
+import { prisma } from "../config/prisma.js";
 
 export function authError(res, status, code, error) {
   return res.status(status).json({ error, code });
@@ -71,6 +72,17 @@ export async function authenticateAccessToken(token, { restricted = false } = {}
     throw accessError("Change your password to continue", 403, "AUTH_PASSWORD_CHANGE_REQUIRED");
   }
 
+  // A support session stops the moment it is ended, expires, or the administrator who opened it is
+  // no longer an active account, even if the access token itself has time left.
+  const supportSessionId = session.metadata?.supportSessionId || null;
+  if (supportSessionId) {
+    const support = await prisma.supportSession.findUnique({ where: { id: supportSessionId }, select: { endedAt: true, expiresAt: true, adminUserId: true } });
+    const admin = support ? await prisma.user.findUnique({ where: { id: support.adminUserId }, select: { status: true, role: true } }) : null;
+    if (!support || support.endedAt || new Date(support.expiresAt).getTime() <= Date.now() || !admin || admin.status !== "ACTIVE" || admin.role !== "SUPER_ADMIN") {
+      throw accessError("This support session has ended", 401, "AUTH_SUPPORT_SESSION_ENDED");
+    }
+  }
+
   await touchAuthSession(session);
 
   return {
@@ -94,6 +106,7 @@ export async function authenticateAccessToken(token, { restricted = false } = {}
     passwordChangeRequired,
     sessionMfaVerifiedAt: session.mfaVerifiedAt || null,
     impersonatedByUserId: session.metadata?.impersonatedByUserId || null,
+    supportSessionId,
     sessionId: session.id,
     sessionExpiresAt: session.expiresAt
   };
@@ -145,4 +158,13 @@ export function requireTenantAccess(req, res, next) {
     return authError(res, 403, "AUTH_TENANT_FORBIDDEN", "Tenant access denied");
   }
   next();
+}
+
+// Money movement, credentials and sign-in security are never changed from inside a support
+// session: the administrator can look and fix configuration, but the restaurant keeps those.
+export function forbidInSupportSession(req, res, next) {
+  if (req.user?.supportSessionId) {
+    return authError(res, 403, "SUPPORT_SESSION_ACTION_FORBIDDEN", "This action is not available during a Loohar support session.");
+  }
+  return next();
 }

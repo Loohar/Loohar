@@ -6,6 +6,7 @@ import { prisma } from "../config/prisma.js";
 import { entitlementDecision, FEATURE, FEATURE_LABELS, requiredPlanForFeature, USAGE_LIMIT } from "../config/entitlements.js";
 import { EMPLOYEE_SEAT_ROLES } from "../../../shared/planEntitlements.js";
 import { requireAuth, requireRole, requireTenantAccess } from "../middleware/auth.js";
+import { listSupportSessions } from "../services/supportSessionService.js";
 import { assertFeatureForRestaurant, assertUsageLimitForRestaurant, assertUsageWithinEntitlement, featureGuard, loadRestaurantEntitlements } from "../middleware/entitlements.js";
 import { validate } from "../middleware/validate.js";
 import { recordAudit, withoutSignInSource } from "../services/auditService.js";
@@ -45,6 +46,17 @@ import { assertOrderTransition, closeOnlinePaymentForCancellation, isUnpaidOnlin
 const router = Router();
 const restaurantRoles = ["TENANT_OWNER", "RESTAURANT_ADMIN", "RESTAURANT_OWNER", "RESTAURANT_MANAGER"];
 router.use(requireAuth, requireRole(...restaurantRoles, "SUPER_ADMIN"), requireTenantAccess);
+
+// The owner's record of every time Loohar support worked inside this restaurant, and why.
+router.get("/:restaurantId/support-access", async (req, res, next) => {
+  try {
+    if (!["TENANT_OWNER", "RESTAURANT_OWNER", "RESTAURANT_ADMIN", "SUPER_ADMIN"].includes(req.user.role) || req.user.supportSessionId) {
+      return res.status(403).json({ error: "Only the restaurant owner can view support access history.", code: "FORBIDDEN" });
+    }
+    const sessions = await listSupportSessions({ restaurantId: restaurantIdFor(req) });
+    res.json({ supportSessions: sessions.map(({ id, reason, ticketRef, startedAt, expiresAt, endedAt, endReason, status, administrator }) => ({ id, reason, ticketRef, startedAt, expiresAt, endedAt, endReason, status, administrator: { name: administrator.name } })) });
+  } catch (error) { next(error); }
+});
 
 function restaurantIdFor(req) {
   if (req.resolvedRestaurantId) return req.resolvedRestaurantId;
