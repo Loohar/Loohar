@@ -13,6 +13,10 @@
   ],
   "rewrites": [
     {
+      "source": "/sitemap.xml",
+      "destination": "https://loohar-api.onrender.com/api/public/sitemap.xml"
+    },
+    {
       "source": "/api/:path*",
       "destination": "https://loohar-api.onrender.com/api/:path*"
     },
@@ -83,6 +87,15 @@
         {
           "key": "Cache-Control",
           "value": "no-store"
+        }
+      ]
+    },
+    {
+      "source": "/(admin|restaurant|driver|kitchen|customer|login|forgot-password|reset-password|pos)(/.*)?",
+      "headers": [
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, nofollow"
         }
       ]
     },

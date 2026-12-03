@@ -8,6 +8,7 @@ import { requireAuth, requireRole } from "../middleware/auth.js";
 import { validate } from "../middleware/validate.js";
 import { provisionRestaurantTenant } from "../modules/platformBilling/platformBillingService.js";
 import { recordAudit } from "../services/auditService.js";
+import { indexingBlockers, isRestaurantIndexable } from "../services/searchIndexPolicy.js";
 import { clearMfa } from "../services/mfaService.js";
 import { sendAccountSetupEmail } from "../services/accountAccessService.js";
 import { createAuthSession, revokeAllUserSessions, revokeRestaurantSessions } from "../services/authSessionService.js";
@@ -322,6 +323,79 @@ async function updateBusiness(req, res, next) {
     next(error);
   }
 }
+
+// ---- Tenant purpose and search eligibility ----
+// Purpose (TEST, DEMO, INTERNAL, PILOT, LIVE) says what a restaurant is for. It does not touch plans,
+// entitlements, tax, payments or publication, and promoting to LIVE activates nothing else.
+const purposeSchema = z.object({
+  purpose: z.enum(["TEST", "DEMO", "INTERNAL", "PILOT", "LIVE"]),
+  reason: z.string().trim().min(3).max(500),
+  searchIndexingAuthorized: z.boolean().optional()
+});
+
+async function explainRestaurantIndexing(restaurantId) {
+  const restaurant = await prisma.restaurant.findUnique({ where: { id: restaurantId }, include: { websiteSettings: { select: { websiteEnabled: true, indexingEnabled: true } } } });
+  if (!restaurant) return null;
+  const input = { restaurant, website: restaurant.websiteSettings };
+  return {
+    restaurantId: restaurant.id,
+    slug: restaurant.slug,
+    tenantPurpose: restaurant.tenantPurpose,
+    searchIndexingAuthorized: restaurant.searchIndexingAuthorized,
+    eligibleHere: isRestaurantIndexable(input),
+    blockersHere: indexingBlockers(input),
+    eligibleInProduction: isRestaurantIndexable(input, { NODE_ENV: "production" }),
+    blockersInProduction: indexingBlockers(input, { NODE_ENV: "production" })
+  };
+}
+
+router.get("/restaurants/:restaurantId/indexing", async (req, res, next) => {
+  try {
+    const report = await explainRestaurantIndexing(req.params.restaurantId);
+    if (!report) return res.status(404).json({ error: "Restaurant not found", code: "RESTAURANT_NOT_FOUND" });
+    res.json(report);
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get("/restaurants/:restaurantId/purpose-history", async (req, res, next) => {
+  try {
+    const changes = await prisma.tenantPurposeChange.findMany({ where: { restaurantId: req.params.restaurantId }, orderBy: { createdAt: "asc" }, take: 200 });
+    res.json({ changes });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.patch("/restaurants/:restaurantId/purpose", validate(z.object({ body: purposeSchema })), async (req, res, next) => {
+  try {
+    const { purpose, reason } = req.body;
+    const result = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Restaurant" WHERE id = ${req.params.restaurantId} FOR UPDATE`;
+      const restaurant = await tx.restaurant.findUnique({ where: { id: req.params.restaurantId } });
+      if (!restaurant) return { notFound: true };
+      if (purpose === "LIVE" && restaurant.status !== "ACTIVE") return { refused: "Only an ACTIVE restaurant can be promoted to LIVE.", code: "PURPOSE_RESTAURANT_NOT_ACTIVE" };
+      // Authorization to index is only meaningful for PILOT; every other purpose clears it.
+      const authorized = purpose === "PILOT" ? Boolean(req.body.searchIndexingAuthorized) : false;
+      if (restaurant.tenantPurpose === purpose && restaurant.searchIndexingAuthorized === authorized) return { unchanged: true, restaurant };
+      const updated = await tx.restaurant.update({ where: { id: restaurant.id }, data: { tenantPurpose: purpose, searchIndexingAuthorized: authorized } });
+      const change = await tx.tenantPurposeChange.create({
+        data: { restaurantId: restaurant.id, fromPurpose: restaurant.tenantPurpose, toPurpose: purpose, indexingAuthorizedBefore: restaurant.searchIndexingAuthorized, indexingAuthorizedAfter: authorized, changedByUserId: req.user.id, reason }
+      });
+      await tx.auditLog.create({
+        data: { actorUserId: req.user.id, restaurantId: restaurant.id, action: "tenant.purpose.changed", entityType: "Restaurant", entityId: restaurant.id, metadataJson: { from: restaurant.tenantPurpose, to: purpose, indexingAuthorizedBefore: restaurant.searchIndexingAuthorized, indexingAuthorizedAfter: authorized, reason, changeId: change.id } }
+      });
+      return { restaurant: updated, change };
+    });
+    if (result.notFound) return res.status(404).json({ error: "Restaurant not found", code: "RESTAURANT_NOT_FOUND" });
+    if (result.refused) return res.status(409).json({ error: result.refused, code: result.code });
+    const indexing = await explainRestaurantIndexing(req.params.restaurantId);
+    res.json({ unchanged: Boolean(result.unchanged), tenantPurpose: result.restaurant.tenantPurpose, searchIndexingAuthorized: result.restaurant.searchIndexingAuthorized, indexing });
+  } catch (error) {
+    next(error);
+  }
+});
 
 router.patch("/restaurants/:restaurantId", updateBusiness);
 router.patch("/businesses/:businessId", updateBusiness);
