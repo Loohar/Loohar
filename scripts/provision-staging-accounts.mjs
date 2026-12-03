@@ -1,7 +1,7 @@
 // Creates a fresh STAGING restaurant owner for hands-on testing and saves the credentials to a
 // private file on this Mac. Nothing secret is ever printed.
 //
-//   node scripts/provision-staging-accounts.mjs [--label owner-test]
+//   node scripts/provision-staging-accounts.mjs [--label owner-test] [--as-ui-fixture]
 //   node scripts/staging-totp.mjs ~/.loohar/staging-accounts/<file>.txt     (prints only the 6-digit code)
 //
 // It refuses any host other than the staging API. It uses the same public signup flow a real
@@ -10,7 +10,7 @@
 // in a directory outside the repository; open it yourself (open -e <file>) and never paste it in chat.
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { base32Decode, generateTotp, totpStep } from "../apps/api/src/services/mfaService.js";
@@ -65,6 +65,10 @@ for (const [name, priceCents] of [["Test Burger", 1250], ["Test Salad", 950], ["
   await call(`/api/restaurants/${restaurantId}/menu/items`, { method: "POST", token, body: { name, priceCents, categoryId, isAvailable: true } });
 }
 
+const pin = String(crypto.randomInt(1000, 9999));
+const pinSet = await call(`/api/restaurants/${restaurantId}/pos/pin`, { method: "PATCH", token, body: { pin } });
+if (![200, 201].includes(pinSet.status)) fail("Cashier PIN setup", pinSet);
+
 const dir = join(homedir(), ".loohar/staging-accounts");
 mkdirSync(dir, { recursive: true, mode: 0o700 });
 const file = join(dir, `${slug}.txt`);
@@ -74,12 +78,20 @@ writeFileSync(file, [
   `restaurant:   ${slug}`,
   `email:        ${email}`,
   `password:     ${password}`,
-  `two-step key: ${secret}`,
+  `mfa secret:  ${secret}`,
+  `cashier pin: ${pin}`,
   `restaurantId: ${restaurantId}`,
   "Sign in on the app, then get the current 6-digit code with:",
   `  node scripts/staging-totp.mjs ${file}`
 ].join("\n") + "\n", { mode: 0o600 });
 chmodSync(file, 0o600);
-console.log(`Created staging restaurant "${slug}" with an owner, two-step sign-in and 3 menu items.`);
+// The simulator and emulator UI tests read this fixed file. --as-ui-fixture makes this tenant the one they use.
+if (process.argv.includes("--as-ui-fixture")) {
+  const fixture = join(homedir(), ".loohar/pos-demo-staging.txt");
+  writeFileSync(fixture, readFileSync(file, "utf8"), { mode: 0o600 });
+  chmodSync(fixture, 0o600);
+  console.log("Also saved as the UI-test fixture (~/.loohar/pos-demo-staging.txt).");
+}
+console.log(`Created staging restaurant "${slug}" with an owner, two-step sign-in, a cashier PIN and 3 menu items.`);
 console.log(`Credentials saved (private, mode 600): ${file}`);
 console.log(`Open it yourself:  open -e "${file}"`);

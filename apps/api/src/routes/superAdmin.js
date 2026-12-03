@@ -12,6 +12,8 @@ import { indexingBlockers, isRestaurantIndexable } from "../services/searchIndex
 import adminFinancialRoutes from "./adminFinancials.js";
 import { clearMfa } from "../services/mfaService.js";
 import { sendAccountSetupEmail } from "../services/accountAccessService.js";
+import { ADMIN_ROLES, stepUpIsFresh, STEP_UP_WINDOW_MS as STEP_UP_MS, APPROVAL_ACTIONS, APPROVAL_TTL_MS, detailHash, effectiveAdminRole, enforceAdminPolicy } from "../services/adminAccess.js";
+import { verifyMfaForUser } from "../services/mfaService.js";
 import { endSupportSession, listSupportSessions, startSupportSession } from "../services/supportSessionService.js";
 import { revokeAllUserSessions, revokeRestaurantSessions } from "../services/authSessionService.js";
 import { DNS_TARGET, ensureDomain, ensureWebsiteSettings } from "../services/websiteService.js";
@@ -22,8 +24,109 @@ import { signAccessToken } from "../utils/tokens.js";
 import { validatePublicSlug } from "../../../shared/reservedSlugs.js";
 
 const router = Router();
-router.use(requireAuth, requireRole("SUPER_ADMIN"));
+router.use(requireAuth, requireRole("SUPER_ADMIN"), enforceAdminPolicy);
 router.use("/financials", adminFinancialRoutes);
+
+// ---- Administrator roles, step-up and dual approval ----
+const roleEnum = z.enum(ADMIN_ROLES);
+
+router.get("/me/permissions", async (req, res) => {
+  res.json({ role: req.adminRole, permissions: req.adminPermissions, stepUpWindowMinutes: Math.round(STEP_UP_MS / 60000) });
+});
+
+// Fresh two-step verification for sensitive actions. It refreshes this session's verification time.
+router.post("/step-up", async (req, res, next) => {
+  try {
+    const { code, recoveryCode } = req.body || {};
+    if (!code && !recoveryCode) return res.status(400).json({ error: "Provide your authenticator code.", code: "ADMIN_STEP_UP_CODE_REQUIRED" });
+    await verifyMfaForUser({ userId: req.user.id, code: code ? String(code) : undefined, recoveryCode: recoveryCode ? String(recoveryCode) : undefined });
+    await prisma.authSession.update({ where: { id: req.user.sessionId }, data: { mfaVerifiedAt: new Date() } });
+    await recordAudit({ actorUserId: req.user.id, action: "admin.step_up", entityType: "User", entityId: req.user.id });
+    res.json({ verified: true, validForMinutes: Math.round(STEP_UP_MS / 60000) });
+  } catch (error) { next(error); }
+});
+
+router.get("/admins", async (_req, res, next) => {
+  try {
+    const admins = await prisma.user.findMany({ where: { role: "SUPER_ADMIN" }, select: { id: true, name: true, email: true, status: true, adminRole: true, createdAt: true, lastLoginAt: true }, orderBy: { createdAt: "asc" } });
+    res.json({ admins: admins.map((admin) => ({ ...admin, email: maskEmail(admin.email), effectiveRole: effectiveAdminRole(admin), legacyUnassigned: !admin.adminRole })) });
+  } catch (error) { next(error); }
+});
+
+async function activeOwnerCount(excludingUserId) {
+  const owners = await prisma.user.findMany({ where: { role: "SUPER_ADMIN", status: "ACTIVE", id: { not: excludingUserId || undefined }, OR: [{ adminRole: null }, { adminRole: "PLATFORM_OWNER" }] }, select: { id: true } });
+  return owners.length;
+}
+
+router.patch("/admins/:userId/role", validate(z.object({ body: z.object({ role: roleEnum, approvalId: z.string().optional() }) })), async (req, res, next) => {
+  try {
+    if (req.params.userId === req.user.id) return res.status(403).json({ error: "You cannot change your own administrator role.", code: "ADMIN_SELF_CHANGE_FORBIDDEN" });
+    const target = await prisma.user.findUnique({ where: { id: req.params.userId }, select: { id: true, role: true, adminRole: true, status: true } });
+    if (!target || target.role !== "SUPER_ADMIN") return res.status(404).json({ error: "Administrator not found", code: "ADMIN_NOT_FOUND" });
+    const before = effectiveAdminRole(target);
+    if (before === "PLATFORM_OWNER" && req.body.role !== "PLATFORM_OWNER" && await activeOwnerCount(target.id) < 1) {
+      return res.status(409).json({ error: "The last platform owner cannot be demoted.", code: "ADMIN_LAST_OWNER" });
+    }
+    await prisma.$transaction([
+      prisma.user.update({ where: { id: target.id }, data: { adminRole: req.body.role, sessionVersion: { increment: 1 } } })
+    ]);
+    await revokeAllUserSessions({ userId: target.id, reason: "admin_role_changed" });
+    await recordAudit({ actorUserId: req.user.id, action: "admin.role.changed", entityType: "User", entityId: target.id, metadata: { from: before, to: req.body.role, approvalId: req.body.approvalId } });
+    res.json({ administrator: { id: target.id, role: req.body.role } });
+  } catch (error) { next(error); }
+});
+
+router.post("/admins", validate(z.object({ body: z.object({ email: z.string().email().max(200), name: z.string().min(2).max(120), role: roleEnum, approvalId: z.string().optional() }) })), async (req, res, next) => {
+  try {
+    const email = normalizeEmail(req.body.email);
+    if (await prisma.user.findUnique({ where: { email }, select: { id: true } })) return res.status(409).json({ error: "An account with that email already exists.", code: "ADMIN_EMAIL_EXISTS" });
+    const temporaryPassword = generateTemporaryPassword();
+    const created = await prisma.user.create({
+      data: { email, name: req.body.name, role: "SUPER_ADMIN", adminRole: req.body.role, status: "PASSWORD_RESET_REQUIRED", forcePasswordChange: true, temporaryPassword: true, passwordHash: await bcrypt.hash(temporaryPassword, 12) },
+      select: { id: true, email: true, name: true, role: true, status: true, adminRole: true, forcePasswordChange: true, temporaryPassword: true, passwordChangedAt: true, lastLoginAt: true, restaurantId: true }
+    });
+    await sendAccountSetupEmail({ user: created }).catch(() => {});
+    await recordAudit({ actorUserId: req.user.id, action: "admin.created", entityType: "User", entityId: created.id, metadata: { role: req.body.role, approvalId: req.body.approvalId } });
+    res.status(201).json({ administrator: { id: created.id, name: created.name, role: created.adminRole, status: created.status } });
+  } catch (error) { next(error); }
+});
+
+// Dual approval: one administrator asks, a different one approves the exact action, the first one then runs it.
+router.post("/approvals", async (req, res, next) => {
+  try {
+    const { action, targetId, reason, detail } = req.body || {};
+    const definition = APPROVAL_ACTIONS[action];
+    if (!definition) return res.status(400).json({ error: "Unknown approval action.", code: "APPROVAL_ACTION_UNKNOWN" });
+    if (!req.adminPermissions.includes(definition.permission)) return res.status(403).json({ error: "Your role does not allow requesting this action.", code: "ADMIN_PERMISSION_DENIED" });
+    const why = String(reason || "").trim();
+    if (!targetId || why.length < 10 || why.length > 500) return res.status(400).json({ error: "Provide a target and a reason of 10 to 500 characters.", code: "APPROVAL_INPUT_INVALID" });
+    const row = await prisma.adminApproval.create({ data: { action, targetId: String(targetId), detailHash: detailHash(detail), detailJson: detail || {}, reason: why, requestedByUserId: req.user.id, expiresAt: new Date(Date.now() + APPROVAL_TTL_MS) } });
+    await recordAudit({ actorUserId: req.user.id, action: "admin.approval.requested", entityType: "AdminApproval", entityId: row.id, metadata: { action, targetId: row.targetId } });
+    res.status(201).json({ approval: { id: row.id, action, targetId: row.targetId, status: row.status, expiresAt: row.expiresAt } });
+  } catch (error) { next(error); }
+});
+router.get("/approvals", async (_req, res, next) => {
+  try {
+    res.json({ approvals: await prisma.adminApproval.findMany({ orderBy: { createdAt: "desc" }, take: 100 }) });
+  } catch (error) { next(error); }
+});
+async function decideApproval(req, res, next, decision) {
+  try {
+    const row = await prisma.adminApproval.findUnique({ where: { id: req.params.approvalId } });
+    if (!row) return res.status(404).json({ error: "Approval request not found", code: "APPROVAL_NOT_FOUND" });
+    if (row.requestedByUserId === req.user.id) return res.status(403).json({ error: "You cannot approve your own request.", code: "APPROVAL_SELF_FORBIDDEN" });
+    if (!req.adminPermissions.includes(APPROVAL_ACTIONS[row.action]?.permission)) return res.status(403).json({ error: "Your role does not allow deciding this request.", code: "ADMIN_PERMISSION_DENIED" });
+    if (row.status !== "PENDING" || new Date(row.expiresAt).getTime() <= Date.now()) return res.status(409).json({ error: "This request is no longer pending.", code: "APPROVAL_NOT_PENDING" });
+    if (decision === "APPROVED" && !stepUpIsFresh(req)) return res.status(403).json({ error: "Confirm with your authenticator code to approve.", code: "ADMIN_STEP_UP_REQUIRED" });
+    const changed = await prisma.adminApproval.updateMany({ where: { id: row.id, status: "PENDING" }, data: { status: decision, decidedByUserId: req.user.id, decidedAt: new Date() } });
+    if (changed.count !== 1) return res.status(409).json({ error: "This request was just decided.", code: "APPROVAL_NOT_PENDING" });
+    await recordAudit({ actorUserId: req.user.id, action: `admin.approval.${decision.toLowerCase()}`, entityType: "AdminApproval", entityId: row.id, metadata: { action: row.action, targetId: row.targetId, requestedByUserId: row.requestedByUserId } });
+    res.json({ approval: { id: row.id, status: decision } });
+  } catch (error) { next(error); }
+}
+router.post("/approvals/:approvalId/approve", (req, res, next) => decideApproval(req, res, next, "APPROVED"));
+router.post("/approvals/:approvalId/reject", (req, res, next) => decideApproval(req, res, next, "REJECTED"));
+
 
 const tenantInclude = {
   users: { select: { id: true, email: true, name: true, role: true, status: true, restaurantId: true, forcePasswordChange: true, temporaryPassword: true, passwordChangedAt: true, lastLoginAt: true, createdAt: true, updatedAt: true } },

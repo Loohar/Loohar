@@ -21,6 +21,17 @@ enum UserRole {
   CUSTOMER
 }
 
+enum AdminRole {
+  PLATFORM_OWNER
+  PLATFORM_ADMIN
+  TECHNICAL_SUPPORT
+  SECURITY_ADMIN
+  FINANCIAL_OPERATIONS
+  DEVICE_ADMIN
+  ONBOARDING
+  AUDITOR
+}
+
 enum UserStatus {
   ACTIVE
   DISABLED
@@ -439,6 +450,7 @@ model User {
   auditLogs       AuditLog[]
   createdAt       DateTime         @default(now())
   updatedAt       DateTime         @updatedAt
+  adminRole AdminRole?
 }
 
 model UserMfaRecoveryCode {
@@ -1470,6 +1482,25 @@ model RestaurantRefund {
   @@index([restaurantId])
   @@index([orderPaymentId])
   @@index([providerRefundId])
+}
+
+model AdminApproval {
+  id                String    @id @default(cuid())
+  action            String
+  targetId          String
+  detailHash        String
+  detailJson        Json?
+  reason            String
+  requestedByUserId String
+  decidedByUserId   String?
+  status            String    @default("PENDING")
+  createdAt         DateTime  @default(now())
+  decidedAt         DateTime?
+  expiresAt         DateTime
+  usedAt            DateTime?
+
+  @@index([status, createdAt])
+  @@index([requestedByUserId])
 }
 
 model SupportSession {

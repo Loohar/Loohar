@@ -172,19 +172,23 @@ final class LooharSignInTests: XCTestCase {
             attach(app, named: "03-device-registered")
         }
 
-        if !tap(app, label: "Tap to unlock", timeout: 60) {
+        if !tap(app, label: "Tap to unlock register", timeout: 60) {
             attach(app, named: "98-no-unlock")
             let visible = app.staticTexts.allElementsBoundByIndex.prefix(30).map { $0.label }.filter { !$0.isEmpty }
             let buttons = app.buttons.allElementsBoundByIndex.prefix(30).map { $0.label }.filter { !$0.isEmpty }
             XCTFail("the register never offered to unlock. texts: \(visible.joined(separator: " | ")) :: buttons: \(buttons.joined(separator: " | "))")
         }
         for digit in pin.map(String.init) {
-            XCTAssertTrue(tap(app, label: digit, timeout: 20), "keypad digit \(digit) missing")
+            XCTAssertTrue(tap(app, label: "PIN digit \(digit)", timeout: 20), "keypad digit \(digit) missing")
         }
         XCTAssertTrue(tap(app, label: "Unlock register"), "no unlock button")
 
-        XCTAssertTrue(app.staticTexts["New order"].waitForExistence(timeout: 60),
-                      "the register home never opened after unlocking")
+        if !app.staticTexts["Register home"].waitForExistence(timeout: 60) {
+            attach(app, named: "97-no-register-home")
+            let visible = app.staticTexts.allElementsBoundByIndex.prefix(30).map { $0.label }.filter { !$0.isEmpty }
+            let buttons = app.buttons.allElementsBoundByIndex.prefix(30).map { $0.label }.filter { !$0.isEmpty }
+            XCTFail("the register home never opened after unlocking. texts: \(visible.joined(separator: " | ")) :: buttons: \(buttons.joined(separator: " | "))")
+        }
         attach(app, named: "04-register-home")
     }
 }
