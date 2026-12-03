@@ -15,6 +15,7 @@ function assertCheck(name, condition, detail = "") {
   checks.push({ name, ok: Boolean(condition), detail });
 }
 
+assertCheck("Environment hostnames are reserved so a tenant cannot claim them", ["staging", "stage", "preview", "sandbox"].every((slug) => RESERVED_PLATFORM_SLUGS.includes(slug) && !validatePublicSlug(slug).ok && !validatePublicSlug(slug.toUpperCase()).ok));
 assertCheck("Reserved slugs include platform routes", ["admin", "api", "app", "restaurant", "driver", "customer", "sites", "features"].every((slug) => RESERVED_PLATFORM_SLUGS.includes(slug)));
 assertCheck("Reserved admin slug rejected", validatePublicSlug("admin").ok === false);
 assertCheck("Reserved features slug rejected", validatePublicSlug("features").ok === false);
