@@ -238,3 +238,20 @@ test("creating an administrator needs an owner and an approval and starts with a
   const list = await A(legacy.token, "GET", "/admins");
   assert.ok(list.json.admins.every((a) => !String(a.email).includes(run) || a.email.includes("*")), "emails are masked in the list");
 });
+
+test("audit log responses select explicit fields: no personal or authentication state about the actor", async () => {
+  const legacy = made.legacy;
+  await prisma.auditLog.create({ data: { action: "test.audit.fields", entityType: "User", entityId: legacy.id, actorUserId: legacy.id } });
+  for (const path of ["/audit-logs"]) {
+    const logs = await A(legacy.token, "GET", path);
+    assert.equal(logs.status, 200);
+    const withActor = logs.json.auditLogs.filter((row) => row.actor);
+    assert.ok(withActor.length > 0, "at least one record has an actor");
+    for (const row of withActor) {
+      assert.deepEqual(Object.keys(row.actor).sort(), ["id", "name", "role"], "actor is limited to identity fields");
+      if (row.restaurant) assert.ok(Object.keys(row.restaurant).every((key) => ["id", "name", "slug"].includes(key)), "restaurant is limited to identity fields");
+    }
+    const text = JSON.stringify(logs.json);
+    for (const key of ["passwordHash", "mfaSecret", "mfaPendingSecret", "tokenHash", "codeHash", "phone", "lastLoginAt", "mfaEnabled"]) assert.ok(!text.includes(`"${key}"`), `${key} is not in audit responses`);
+  }
+});

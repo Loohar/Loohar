@@ -366,7 +366,7 @@ async function getBusinessAudit(req, res, next) {
       prisma.restaurant.findUnique({ where: { id: businessId }, select: { id: true, name: true, businessName: true, slug: true } }),
       prisma.auditLog.findMany({
         where: { restaurantId: businessId },
-        include: { actor: true, restaurant: true },
+        include: { actor: { select: { id: true, name: true, role: true } }, restaurant: { select: { id: true, name: true, slug: true } } },
         orderBy: { createdAt: "desc" },
         take: 200
       })
@@ -875,7 +875,7 @@ router.get("/registrations", async (req, res, next) => {
 
 router.get("/audit-logs", async (req, res, next) => {
   try {
-    const auditLogs = await prisma.auditLog.findMany({ include: { actor: true, restaurant: true }, orderBy: { createdAt: "desc" }, take: 200 });
+    const auditLogs = await prisma.auditLog.findMany({ include: { actor: { select: { id: true, name: true, role: true } }, restaurant: { select: { id: true, name: true, slug: true } } }, orderBy: { createdAt: "desc" }, take: 200 });
     res.json({ auditLogs });
   } catch (error) {
     next(error);
