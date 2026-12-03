@@ -1,6 +1,6 @@
 # Hosted staging: staging.loohar.com
 
-Status: designed and configuration prepared. Nothing has been created in Vercel, DNS or Render.
+Status: built 2026-12-03 under the owner's conditional approval. Evidence and rollback are at the end of this file.
 
 ## What was reviewed (read-only, 2026-12-03)
 - Vercel team `loohar` (`team_3UarI1385VOerIeOPW8kWaLe`) owns one project, `loohar` (Vite), and the domain `loohar.com` (Vercel nameservers).
@@ -39,3 +39,28 @@ Status: designed and configuration prepared. Nothing has been created in Vercel,
 4. Turn on deployment protection for it.
 5. Add `https://staging.loohar.com` to `EXTRA_CORS_ORIGINS` on the Render staging service.
 Production project, production domains and production environment variables are untouched by all five.
+
+## Outcome (2026-12-03)
+- Plan: the team bills the Pro plan (about $21.5 USD from 2026-10-31 to 2026-12-03, almost all of it the Pro seat). Commercial use is permitted. The new project adds no seat cost; usage beyond allowances is metered and has been a few cents so far.
+- Vercel project `loohar-staging` (`prj_c8xtssSe1LYxFsWcGq40Nr909HHL`), root directory `apps/web-staging`, staging environment variables only, Vercel Authentication on all deployments including custom domains.
+- Builds skip every Git ref except `staging-web` (ignored build step), so pushes to `main` or feature branches cannot change staging. Deploys are explicit.
+- `staging.loohar.com` is assigned to deployment `dpl_HN5HXDCDeTFtKu3s8nDb4vrsbish` (commit `c2065b9`, built from `staging-web`).
+- Render staging API: `EXTRA_CORS_ORIGINS` set to `https://staging.loohar.com,https://loohar-kds-staging.vercel.app`. The previous value could not be read; the second origin was inferred from a live check, so any other origin that was in that variable is not allowed now.
+- Staging API redeployed to the certified commit `5dae33d` (a Render env change redeploys the branch head, which briefly put the API on `16204cb`).
+
+### Evidence
+- `https://staging.loohar.com/` answers HTTP 302 to Vercel sign-in (no content without a team login). Before the change it answered 200 with the production site.
+- CORS preflight from `https://staging.loohar.com` to the staging API: 204 with `access-control-allow-origin: https://staging.loohar.com`.
+- Staging bundle contains the staging API host and no `loohar-api.onrender.com` reference.
+- Production after the change: `loohar.com`, `www`, `app`, `admin`, `driver` return 200; `/version.json` reports `e554a2f`; production API health ok; MX and DMARC records unchanged.
+
+### Rollback
+1. Vercel dashboard, project `loohar-staging`, Domains: remove `staging.loohar.com` and its alias. The host then falls back to the production wildcard, exactly the state before this work.
+2. Delete the project `loohar-staging` if no longer wanted. The production project was not edited.
+3. Render `loohar-api-staging`: remove `https://staging.loohar.com` from `EXTRA_CORS_ORIGINS` (keep the KDS origin) and redeploy `5dae33d`.
+
+### Open items
+- Staging API still allows the production web origins (`loohar.com`, `app`, `admin`) through the code-defined allowlist. Credentials differ, so impact is low, but staging should allow only staging origins.
+- Hardening branch `loohar-hardening-2` (`09021a1`) reserves `staging`, `stage`, `preview`, `sandbox`. CI and a production release approval are pending; it is not deployed to production.
+- Content-Security-Policy improvements for the web app are not done (separate test).
+- Staging email provider, payment test credentials and error monitoring isolation are not yet verified.
