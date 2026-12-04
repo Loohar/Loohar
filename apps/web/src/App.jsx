@@ -60,6 +60,7 @@ import {
   replacePosCartLineConfiguration
 } from "./apps/pos/cart.js";
 import AdminFinancials from "./apps/admin/AdminFinancials.jsx";
+import AdminSecurityCenter from "./apps/admin/AdminSecurityCenter.jsx";
 import { cashTenderInputToCents, cashTenderSummary } from "./apps/pos/cashTender.js";
 import { filterPosMenuItems, preparePosMenuItems } from "./apps/pos/menuPerformance.js";
 import {
@@ -1360,6 +1361,7 @@ function platformNavigation(path, showAddBusiness) {
     href: navHref(item.id),
     active: item.id === "admin" ? path === "/admin" || path.includes("/audit") : path.startsWith(navHref(item.id))
   }));
+  items.push({ id: "security", label: "Security Center", icon: LayoutDashboard, href: "/admin/security", active: path.startsWith("/admin/security") });
   if (showAddBusiness) {
     items.push({ id: "financials", label: "Financial Reports", icon: LayoutDashboard, href: "/admin/financials", active: path === "/admin/financials" });
     items.push({ id: "add-business", label: "Add Business", icon: Plus, href: "/admin/business/new", active: path === "/admin/business/new" });
@@ -15701,6 +15703,7 @@ export default function App() {
   const orderRouteSlug = initialPath.startsWith("/order/") ? initialPath.split("/")[2] : null;
   const isAdminCreateRoute = initialPath === "/admin/business/new";
   const isAdminFinancialsRoute = /^\/admin\/financials\/?$/.test(initialPath);
+  const adminSecurityMatch = initialPath.match(/^\/admin\/security(?:\/(approvals|devices|audit))?\/?$/);
   const adminAuditMatch = initialPath.match(/^\/admin\/business\/([^/]+)\/audit\/?$/);
 
   useEffect(() => {
@@ -16040,6 +16043,8 @@ export default function App() {
       ? <AdminCreateBusinessPage apiOnline={apiOnline} token={token} />
       : isAdminFinancialsRoute
         ? <AdminFinancials apiOnline={apiOnline} token={token} />
+      : adminSecurityMatch
+        ? <AdminSecurityCenter token={token} initialTab={adminSecurityMatch[1] || "approvals"} />
       : adminAuditMatch
         ? <AdminAuditPage apiOnline={apiOnline} token={token} businessId={decodeURIComponent(adminAuditMatch[1])} />
         : <AdminApp apiOnline={apiOnline} token={token} onImpersonate={handleImpersonate} />;
