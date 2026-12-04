@@ -42,3 +42,7 @@ Rows to be added per tested device: manufacturer, model, Android version, SDK ve
 - Warning from Apple: apps must use the iOS 27 SDK from April 2027.
 - Customer app: no native project exists yet. Intended identifiers: iOS bundle `com.loohar.customer`, Android package `com.loohar.customer`. Uses location for restaurant discovery, so it needs a location usage string.
 - Archives and manifest: `~/Documents/Loohar/Builds/testflight-1.0-b243-e4c5e0d/`.
+
+## Encryption and export compliance (2026-12-03)
+
+POS, Restaurant and Driver: App Store Connect option 4 (none of the listed algorithms). `ITSAppUsesNonExemptEncryption=false` added to each `Info.plist` for future builds; build 243 was not rebuilt. Evidence and remaining obligations: `docs/security/MOBILE_ENCRYPTION_COMPLIANCE.md`.
