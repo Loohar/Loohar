@@ -45,7 +45,9 @@ async function enrolViaApi(account, label) {
   const secret = start.json.enrollment?.secret;
   const done = await apiCall("POST", "/api/auth/mfa/enroll/confirm", { token: limited, body: { code: codeNow(secret), currentPassword: account.password } });
   if (done.status !== 200) throw new Error(`enrolment failed ${label}: ${done.status}`);
-  browserKeys[label] = secret; saveKeys(browserKeyFile, browserKeys); return secret;
+  browserKeys[label] = secret; saveKeys(browserKeyFile, browserKeys);
+  await sleep(31000); // the enrolment used this time window's code; the sign-in must not reuse it (replay protection refuses that, correctly)
+  return secret;
 }
 
 // ---- BR-01 Vercel protection
@@ -248,7 +250,7 @@ await guarded("BR-10", "two-person approval centre: request, other administrator
   const o = ui.owner.page; await o.goto(`${SEC}/approvals`, { waitUntil: "domcontentloaded" }); await o.waitForTimeout(3500);
   const present = await o.getByTestId("approvals-center").count() === 1;
   await o.getByLabel("Action").selectOption("admin.role.change"); await o.getByLabel(/Target/).fill(auditorId);
-  await o.getByLabel("Role").selectOption("SECURITY_ADMIN"); await o.getByLabel(/Reason/).fill(reasonText);
+  await o.getByRole("form", { name: "Request an approval" }).getByLabel("Role", { exact: true }).selectOption("SECURITY_ADMIN"); await o.getByLabel(/Reason/).fill(reasonText);
   await o.getByRole("button", { name: "Request approval" }).click(); await o.waitForTimeout(3500);
   const sent = await o.getByText("A different administrator must approve it.").count() === 1;
   const myRow = o.locator("tr", { hasText: reasonText }).first();
@@ -283,7 +285,7 @@ await guarded("BR-13b", "platform-wide audit history shows events with the admin
     const p = ui[k].page; await p.goto(`${SEC}/audit`, { waitUntil: "domcontentloaded" }); await p.waitForTimeout(4000);
     const present = await p.getByTestId("audit-center").count() === 1; const rows = await p.locator("tbody tr").count();
     const text = await bodyText(p);
-    res[k] = { present, rows, secrets: /passwordHash|mfaSecret|refreshToken|accessToken/i.test(text) };
+    res[k] = { present, rows, secrets: /passwordHash|mfaSecret|\beyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{10,}|\$2[aby]\$\d{2}\$/.test(text) };
     if (k === "owner") {
       await p.getByPlaceholder("Search audit history").fill("approval"); await p.waitForTimeout(800);
       const filtered = await p.locator("tbody tr").count(); res.owner.filtered = filtered; res.owner.named = /admin\.approval\.(requested|approved)/.test(await bodyText(p)) && /Staging auto-owner/.test(await bodyText(p));
