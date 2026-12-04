@@ -4,6 +4,7 @@ import App, { NativeUpdateNotice, SupportSessionBanner } from "./App.jsx";
 import { attachSecureStore, memoryOnlySecureStore } from "./shared/browserStorage.js";
 import { ensureNativeStartPath, isNativeApp } from "./shared/nativeApp.js";
 import StepUpDialog from "./apps/admin/StepUpDialog.jsx";
+import StagingBanner from "./shared/StagingBanner.jsx";
 import "./styles/index.css";
 
 function renderApp() {
@@ -14,6 +15,7 @@ function renderApp() {
       <NativeUpdateNotice />
       <SupportSessionBanner />
       <StepUpDialog />
+      <StagingBanner />
     </React.StrictMode>
   );
 }

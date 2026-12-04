@@ -15619,7 +15619,7 @@ export function SupportSessionBanner() {
     navigateInApp("/login", { replace: true });
   }
   return (
-    <div role="status" style={{ position: "fixed", top: 0, left: 0, right: 0, zIndex: 100000, background: "#7c2d12", color: "#fff", padding: "8px 12px", display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", fontSize: 14 }}>
+    <div role="status" style={{ position: "fixed", top: "var(--loohar-staging-banner-height, 0px)", left: 0, right: 0, zIndex: 100000, background: "#7c2d12", color: "#fff", padding: "8px 12px", display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", fontSize: 14 }}>
       <strong>Loohar support session</strong>
       <span style={{ flex: 1, minWidth: 180 }}>{session.reason}{session.ticketRef ? ` (${session.ticketRef})` : ""} · {minutes} min left · the owner can see this</span>
       <button type="button" onClick={end} style={{ background: "#fff", color: "#7c2d12", border: 0, borderRadius: 6, padding: "6px 12px", fontWeight: 600 }}>End support session</button>
