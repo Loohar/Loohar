@@ -93,7 +93,7 @@ async function expiryOf(access) {
 
 // Deployment identity and clock reference.
 const health = await call("GET", "/health");
-const deployment = { commit: String(health.json.commit || health.json.version || health.json.sha || "").slice(0, 40), status: health.status };
+const deployment = { commit: String(health.json.deployment?.commitSha || "").slice(0, 40), status: health.status };
 const skewSamples = [];
 for (let i = 0; i < 5; i += 1) { const h = await call("GET", "/health"); const s = Date.parse(h.serverDate); if (s) skewSamples.push(s - Math.round((h.sent + h.received) / 2)); await sleep(300); }
 const skewMs = skewSamples.length ? Math.round(skewSamples.reduce((a, b) => a + b, 0) / skewSamples.length) : 0;
@@ -107,6 +107,9 @@ const plan = {};
 for (const label of ["exp-b1", "exp-b2", "exp-b3", "exp-r1", "exp-r2"]) {
   const s = await signIn(label);
   const e = await expiryOf(s.access);
+  // /auth/me does not return accessExpiresAt, so the exact value comes from the database (read-only query, millisecond precision): --expiries exp-b1=ISO,exp-b2=ISO,...
+  const given = Object.fromEntries(arg("expiries").split(",").filter(Boolean).map((p) => p.split("=")));
+  if (given[label]) e.at = Date.parse(given[label]);
   if (!s.access || Number.isNaN(e.at)) { console.error(`cannot read accessExpiresAt for ${label} (status ${s.status})`); process.exit(2); }
   plan[label] = { expiresAt: e.at, userId8: e.id.slice(0, 8) };
   note({ type: "plan", account: label, accessExpiresAt: new Date(e.at).toISOString(), minutesFromNow: Math.round((e.at - Date.now()) / 600) / 100 });
