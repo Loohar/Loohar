@@ -9,6 +9,8 @@ import { productionOriginAllowlist, tenantRootDomain } from "./urls.js";
 // `https://localhost` page exists only on a machine running its own local server, and the API reads
 // credentials solely from the Authorization bearer header and sets no cookies, so there is no ambient
 // credential for a cross-origin page to borrow.
+// The only web origin of the hosted staging site (Vercel project loohar-staging, protected by Vercel sign-in).
+export const STAGING_WEB_ORIGINS = Object.freeze(["https://staging.loohar.com"]);
 export const NATIVE_APP_ORIGINS = Object.freeze(["capacitor://localhost", "https://localhost"]);
 
 export function splitOriginConfig(value = "") {
@@ -74,10 +76,15 @@ export function createCorsPolicy(env = process.env) {
   const allowTenantSubdomainCors = env.ALLOW_TENANT_SUBDOMAIN_CORS === "true";
 
   const rawCorsOrigins = configuredCorsOriginSources(env).flatMap(splitOriginConfig);
-  const configuredCorsOrigins = [...new Set([
-    ...(rawCorsOrigins.length ? rawCorsOrigins : productionOriginAllowlist()),
-    ...productionOriginAllowlist()
-  ].map(normalizeCorsOrigin).filter((origin) => origin && (!isProduction || allowLocalCors || !isLocalDevOrigin(origin))))];
+  // The hosted staging API answers staging origins only. Production web origins are never allowed there, even when a
+  // production URL is left in one of the origin variables: a production page must not be able to call the staging API.
+  const isStaging = String(env.APP_ENV || "").toLowerCase() === "staging";
+  const productionOrigins = new Set(productionOriginAllowlist().map(normalizeCorsOrigin));
+  const baseOrigins = isStaging
+    ? [...rawCorsOrigins.filter((origin) => !productionOrigins.has(normalizeCorsOrigin(origin))), ...STAGING_WEB_ORIGINS]
+    : [...(rawCorsOrigins.length ? rawCorsOrigins : productionOriginAllowlist()), ...productionOriginAllowlist()];
+  const configuredCorsOrigins = [...new Set(baseOrigins
+    .map(normalizeCorsOrigin).filter((origin) => origin && (!isProduction || allowLocalCors || !isLocalDevOrigin(origin))))];
 
   if (isProduction && configuredCorsOrigins.length === 0) {
     throw new Error("CORS origins are required in production. Set CORS_ORIGINS, WEB_ORIGIN, or APP_URL to explicit Loohar domains before starting the API.");
