@@ -322,6 +322,25 @@ await guarded("BR-15", "a restaurant owner signed in on screen cannot open anoth
   await shot(rec, s.page, "tenant-isolation-other-restaurant");
 });
 
+// ---- BR-21 staging banner on the hosted site: every authenticated page checked shows it, unobstructed
+await guarded("BR-21", "the STAGING ENVIRONMENT - TEST DATA ONLY banner shows on authenticated administrator and restaurant pages without covering the header", async () => {
+  const text = "STAGING ENVIRONMENT — TEST DATA ONLY";
+  const pages = [];
+  const check = async (page, path, who) => {
+    await page.goto(`${WEB}${path}`, { waitUntil: "domcontentloaded" }); await page.waitForTimeout(3500);
+    const banner = page.getByTestId("staging-banner"); const shown = await banner.count() === 1;
+    const exact = shown && (await banner.innerText()).trim() === text;
+    const geo = await page.evaluate(() => { const b = document.querySelector("[data-testid=staging-banner]"); if (!b) return null; const br = b.getBoundingClientRect(); const els = [...document.querySelectorAll("header, nav, [class*=topbar], [class*=app-header]")].map((e) => e.getBoundingClientRect()).filter((r) => r.width > 200 && r.height > 20 && r.top < 200); return { top: br.top, bottom: br.bottom, overlaps: els.some((r) => r.top < br.bottom - 1 && r.bottom > br.top + 1 && r.top >= 0 && r.top < br.bottom - 1) }; });
+    pages.push({ who, path: path.replace(/[0-9a-f]{20,}/g, ":id"), shown, exact, covers: Boolean(geo?.overlaps) });
+  };
+  for (const [k, path] of [["owner", "/admin"], ["owner", "/admin/security/approvals"], ["owner", "/admin/security/devices"], ["owner", "/admin/security/audit"], ["owner", `/admin/business/${tenantA.restaurantId}/audit`], ["owner", "/admin/financials"], ["support", "/admin"], ["auditor", "/admin/security/audit"]]) await check(ui[k].page, path, k);
+  const ts = await open("tenant-banner"); await signInThroughUi(ts, { email: tenantA.email, password: tenantA.password, secret: tenantA.secret, label: "tenant-a" });
+  for (const path of ["/restaurant", "/restaurant/dashboard", "/pos"]) await check(ts.page, path, "restaurant owner");
+  await shot(rec, ui.owner.page, "banner-admin"); await shot(rec, ts.page, "banner-restaurant");
+  const allShown = pages.every((p) => p.shown && p.exact && !p.covers);
+  rec.check("BR-21", "the STAGING ENVIRONMENT - TEST DATA ONLY banner shows on authenticated administrator and restaurant pages without covering the header", allShown, `${pages.length} authenticated pages: ${pages.filter((p) => p.shown && p.exact && !p.covers).length} show the exact banner text with no header overlap; ${JSON.stringify(pages.filter((p) => !(p.shown && p.exact && !p.covers)))}`);
+});
+
 // ---- BR-16 direct URLs and BR-17 direct API
 await guarded("BR-16", "direct URLs: visitors and wrong roles do not get administrator screens", async () => {
   const anon = await open("anonymous"); await anon.page.goto(`${WEB}/admin`, { waitUntil: "domcontentloaded" }); await anon.page.waitForTimeout(3000);
