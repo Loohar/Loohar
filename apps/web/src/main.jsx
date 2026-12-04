@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import App, { NativeUpdateNotice, SupportSessionBanner } from "./App.jsx";
 import { attachSecureStore, memoryOnlySecureStore } from "./shared/browserStorage.js";
 import { ensureNativeStartPath, isNativeApp } from "./shared/nativeApp.js";
+import StagingBanner from "./shared/StagingBanner.jsx";
 import "./styles/index.css";
 
 function renderApp() {
@@ -12,6 +13,7 @@ function renderApp() {
       {/* Outside App so it survives every route and never depends on which surface is showing. */}
       <NativeUpdateNotice />
       <SupportSessionBanner />
+      <StagingBanner />
     </React.StrictMode>
   );
 }
