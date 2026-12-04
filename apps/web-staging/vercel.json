@@ -1,6 +1,11 @@
 {
   "redirects": [
     {
+      "source": "/robots.txt",
+      "destination": "/robots-staging.txt",
+      "permanent": false
+    },
+    {
       "source": "/sites/:slug",
       "destination": "/:slug",
       "permanent": true

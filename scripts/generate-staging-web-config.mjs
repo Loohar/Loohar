@@ -13,6 +13,9 @@ if (JSON.stringify(config).includes(PRODUCTION_API)) throw new Error("Production
 
 const noindex = { source: "/(.*)", headers: [{ key: "X-Robots-Tag", value: "noindex, nofollow, noarchive" }] };
 config.headers = [noindex, ...config.headers];
+// A static public/robots.txt is served before any rewrite, so a rewrite alone left the PRODUCTION robots.txt (Allow: /, production sitemap)
+// on staging. A redirect runs before the filesystem, so the staging file is what crawlers actually get.
+config.redirects = [{ source: "/robots.txt", destination: "/robots-staging.txt", permanent: false }, ...(config.redirects || [])];
 config.rewrites = [{ source: "/robots.txt", destination: "/robots-staging.txt" }, ...config.rewrites];
 
 writeFileSync(new URL("../apps/web-staging/vercel.json", import.meta.url), `${JSON.stringify(config, null, 2)}\n`);

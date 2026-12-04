@@ -9,8 +9,8 @@ const share = readFileSync(arg("share-file", `${homedir()}/.loohar/staging-accou
 const rec = new Recorder(arg("out", `${homedir()}/Documents/Loohar/Evidence/super-admin-certification-2026-12-03/browser`));
 const browser = await chromium.launch({ channel: "chrome" });
 const s = await openSession(browser, { share, label: "isolation" });
-const get = async (path) => { const r = await s.context.request.get(`${WEB}${path}`, { maxRedirects: 0 }); return { status: r.status(), headers: r.headers(), body: (await r.text()).slice(0, 4000) }; };
-const home = await get("/"); const robots = await get("/robots.txt"); const sitemap = await get("/sitemap.xml");
+const get = async (path, follow = false) => { const r = await s.context.request.get(`${WEB}${path}`, follow ? {} : { maxRedirects: 0 }); return { status: r.status(), headers: r.headers(), body: (await r.text()).slice(0, 4000) }; };
+const home = await get("/"); const robots = await get("/robots.txt", true); const sitemap = await get("/sitemap.xml");
 const h = home.headers;
 rec.check("ISO-01", "staging web asks search engines not to index (robots.txt disallows everything; no sitemap of tenants)", /^Disallow:\s*\/\s*$/im.test(robots.body) && !/^Allow:\s*\/\s*$/im.test(robots.body) && (sitemap.status === 404 || !/<loc>/i.test(sitemap.body) || /robots-staging|noindex/i.test(JSON.stringify(sitemap.headers))), `robots ${robots.status} (${(robots.body.match(/^Disallow:[^\n]*/im) || ["none"])[0].trim()}); sitemap ${sitemap.status}${/<loc>/i.test(sitemap.body) ? " WITH URLS" : ""}`);
 rec.check("ISO-02", "staging web sends a noindex signal (X-Robots-Tag or meta robots)", /noindex/i.test(h["x-robots-tag"] || "") || /<meta[^>]+name=["']robots["'][^>]+noindex/i.test(home.body), `x-robots-tag: ${h["x-robots-tag"] || "absent"}; meta noindex ${/noindex/i.test(home.body)}`);
