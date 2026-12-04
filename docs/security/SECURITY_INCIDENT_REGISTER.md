@@ -18,7 +18,7 @@
 |---|---|
 | Account status | all three DISABLED; `accessExpiresAt` 05:30:01 (in the past); `sessionVersion` 2 |
 | New sign-in with the exposed passwords (three live attempts) | all three refused, 403 `AUTH_USER_INACTIVE`, no tokens returned |
-| Unrevoked sessions | 0 for all three. Their refresh tokens belong to those revoked sessions, so they cannot mint access tokens. Sessions revoked: 10 in total, 3 by containment, 7 earlier by token rotation. |
+| Unrevoked sessions | 0 for all three. Their refresh tokens belong to those revoked sessions, so they cannot mint access tokens. The accounts held 10 sessions in total; the one live session (owner-b) was revoked by containment and the other 9 had already been revoked earlier by refresh-token rotation handling. |
 | Existing access tokens | rejected: the middleware checks session revocation and `sessionVersion`; the same path was certified in the revocation tests (REV, 10 checks) |
 | Open support sessions | 0 |
 | Containment audit events | 3 (`admin.contained.staging`), created 05:30:01 |
