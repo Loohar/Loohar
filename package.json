@@ -268,7 +268,7 @@
     "test:prisma-log-noise": "node --test scripts/prisma-log-noise-test.mjs",
     "test:native-app-cors": "node --test scripts/native-app-cors-test.mjs",
     "test:notification-provider-policy": "node --test scripts/notification-provider-policy-test.mjs",
-    "test:staging-cors-isolation test:notification-provider-policy": "node --test scripts/staging-cors-isolation-test.mjs",
+    "test:staging-cors-isolation": "node --test scripts/staging-cors-isolation-test.mjs",
     "test:admin-security-center": "node scripts/admin-security-center-test.mjs",
     "build:native": "node scripts/build-native-apps.mjs",
     "test:checkout-replay-intent-db": "node --experimental-test-module-mocks --test scripts/checkout-replay-intent-db-test.mjs",
