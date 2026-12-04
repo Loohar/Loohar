@@ -31,7 +31,14 @@ The three accounts were created at about 21:47 UTC on 2026-12-03. Everything the
 - owner-b: 2 successful sign-ins and one two-step challenge (last at 04:54 UTC on 2026-12-04), two-step enabled once, one logout.
 - support: 1 sign-in, two-step enabled once.
 
-All of it is authentication and two-step enrolment. There were no tenant changes, approvals, support sessions, device actions, exports, or administrator creation by these accounts. The audit log has no source address, so activity cannot be tied to a person or location. The failed two-step and enrolment attempts on owner-a and the sign-in at 04:54 UTC on owner-b should be confirmed by the owner as theirs. Finding: **no evidence of unauthorized privileged actions; origin of the sign-ins is unattributable from the data, so it is unconfirmed.**
+All of it is authentication and two-step enrolment. There were no tenant changes, approvals, support sessions, device actions, exports, or administrator creation by these accounts.
+
+Source data (re-checked 2026-12-04 after the first version of this record wrongly said there was none): the audit log stores a source address and a hashed user agent on **failed** events only. Successful sign-ins carry none. Every recorded address is in a `172.68.x.x` range, which belongs to the CDN in front of the API, so it does not identify a client location.
+- owner-a's three failed two-step attempts (21:51 UTC on 2026-12-03) came through three CDN addresses with one user-agent hash: consistent with one browser, which is how an owner mistyping codes would look.
+- The three refusals at 05:55 UTC on 2026-12-04 (one per account, one address, one user-agent hash) are the engineer's own containment verification attempts after containment, each refused 403.
+- owner-b's successful sign-in at 04:54 UTC on 2026-12-04 has no source data.
+
+Finding: **no evidence of unauthorized privileged actions. The data cannot prove who performed the earlier sign-ins, so the owner's confirmation below stays required.**
 
 ### Corrective actions
 - Never print credential files. Mask only with a purely programmatic script that writes nothing sensitive to the output; the agent no longer uses `sed` for this.
