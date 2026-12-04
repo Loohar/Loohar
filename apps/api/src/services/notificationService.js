@@ -1,8 +1,9 @@
 import { renderOrderReceiptEmail } from "./emailTemplates/orderReceiptEmail.js";
 import { renderPasswordResetEmail } from "./emailTemplates/passwordResetEmail.js";
+import { effectiveNotificationProvider } from "./notificationProviderPolicy.js";
 
-const configuredEmailProvider = process.env.EMAIL_PROVIDER || "console";
-const configuredSmsProvider = process.env.SMS_PROVIDER || "console";
+const configuredEmailProvider = effectiveNotificationProvider(process.env.EMAIL_PROVIDER);
+const configuredSmsProvider = effectiveNotificationProvider(process.env.SMS_PROVIDER);
 const emailFrom = process.env.EMAIL_FROM || "orders@loohar.com";
 const emailReplyTo = process.env.EMAIL_REPLY_TO || process.env.SUPPORT_EMAIL || "";
 
