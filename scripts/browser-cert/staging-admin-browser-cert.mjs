@@ -23,6 +23,11 @@ const browserKeys = readKeys(browserKeyFile);
 const tenantA = readOwner(tenantAFile), tenantB = readOwner(tenantBFile);
 const A = { owner: owners["auto-owner-a"], owner2: owners["auto-owner-b"], support: browserAccts["auto-browser-support"], auditor: browserAccts["auto-browser-auditor"] };
 const K = { owner: ownerKeys["owner-a"], owner2: ownerKeys["owner-b"], support: browserKeys["support"], auditor: browserKeys["auditor"] };
+// The browser auditor is single use: BR-04a needs it unenrolled and BR-18b disables it. A rerun passes --stable-auditor to use the
+// separate, still-active automation auditor for everything else, and records BR-04a and BR-18b as skipped (their valid result is in the run that consumed it).
+const sacrificial = { acct: A.auditor, key: K.auditor };
+const stable = process.argv.includes("--stable-auditor");
+if (stable) { A.auditor = owners["auto-auditor"]; K.auditor = ownerKeys["auditor"]; }
 for (const [k, v] of Object.entries(A)) if (!v) { console.error(`missing account: ${k}`); process.exit(2); }
 
 const browser = await chromium.launch({ channel: "chrome" });
@@ -51,8 +56,9 @@ await guarded("BR-01", "staging site is behind Vercel sign-in for visitors witho
 });
 
 // ---- BR-04a mandatory MFA: first sign-in of an unenrolled administrator, through the real screen
-const auditorUi = await open("auditor-first-login");
-await guarded("BR-04a", "an administrator without two-step cannot reach the Admin Center (enrolment is forced)", async () => {
+const auditorUi = stable ? null : await open("auditor-first-login");
+if (stable) rec.skip("BR-04a", "an administrator without two-step cannot reach the Admin Center (enrolment is forced)", "single-use account already consumed by an earlier run; its result is recorded there");
+else await guarded("BR-04a", "an administrator without two-step cannot reach the Admin Center (enrolment is forced)", async () => {
   const r = await signInThroughUi(auditorUi, { email: A.auditor.email, password: A.auditor.password, label: "auditor", secret: K.auditor });
   const text = await bodyText(auditorUi.page);
   const onAdmin = /Loohar Admin Center|FOOD BUSINESSES/i.test(text);
@@ -282,7 +288,8 @@ await guarded("BR-18a", "logout ends the session on screen and on the server", a
   const afterBack = await bodyText(page);
   rec.check("BR-18a", "logout ends the session on screen and on the server", [401, 403].includes(serverSide) && !/FOOD BUSINESSES|Loohar Admin Center/.test(await bodyText(page).catch(() => "")) && !/FOOD BUSINESSES|Loohar Admin Center/.test(afterBack), `landing page after logout is the sign-in screen: ${onLogin}; old token now ${serverSide}; admin visible after Back ${/FOOD BUSINESSES/.test(afterBack)}`);
 });
-await guarded("BR-18b", "revoking an administrator ends their open browser session", async () => {
+if (stable) rec.skip("BR-18b", "revoking an administrator ends their open browser session", "single-use account already disabled by an earlier run; its result is recorded there");
+else await guarded("BR-18b", "revoking an administrator ends their open browser session", async () => {
   const s = await open("auditor-revoke");
   const r = await signInThroughUi(s, { ...A.auditor, label: "auditor", secret: K.auditor });
   await s.page.goto(`${WEB}/admin`, { waitUntil: "domcontentloaded" }); await s.page.waitForTimeout(2500);

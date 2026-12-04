@@ -60,6 +60,27 @@ Reading the timings: the refusal appears 0.28 to 0.38 s before the stored expiry
 
 Residual risks: (1) the refresh route rotates (consumes) the refresh token before it checks account status, so a refused refresh still consumes the token, which is harmless here but worth knowing; (2) enforcement relies on the API clock against a database-written timestamp.
 
+## Browser certification (Playwright, hosted staging, 2026-12-04)
+
+Target: `https://staging.loohar.com` (frontend deployment `c2065b94c394d69fdb0511adfe91e46e58ea347e`, backend `5dae33daf0fbc8ff6513ea97031807d4115abe29`). Suite: `scripts/browser-cert/staging-admin-browser-cert.mjs`. Staging only, dedicated accounts, no real customers. Sanitized evidence (no credentials, MFA secrets or tokens): `Evidence/super-admin-certification-2026-12-03/browser/` (JSON per run and `screens/`). Runs are reported separately and are not added together.
+
+| Run | Passed | Failed | Skipped | Unverified | Notes |
+|---|---|---|---|---|---|
+| Run 1 (full, first suite version) | 19 | 15 | 0 | 2 | 4 failures are missing screens; 1 real product defect; 10 were suite defects (below) |
+| Run 2 (background launch) | n/a | n/a | n/a | n/a | Process ended after BR-01 with no result. Not counted. |
+| Run 3 (corrected suite) | 19 | 15 | 0 | 2 | **Invalid for auditor scenarios.** Run 1's revocation test (BR-18b) had disabled the single-use browser auditor, so every auditor step failed. Not counted as product evidence. |
+| Run 4 (corrected suite, `--stable-auditor`) | 27 | 5 | 2 | 2 | The two skips are BR-04a and BR-18b, whose single-use account run 1 consumed; their run-1 results stand (BR-04a PASS, BR-18b PASS) |
+
+Run 4 failures (all still open):
+- **BR-05-ui-support (product defect, fixed in code, not deployed):** the Admin Center header showed a hardcoded "Platform owner" label to a Technical Support administrator. Fixed on `loohar-admin-screens` to show the server-reported role.
+- **BR-10, BR-12, BR-13b, BR-14 (missing screens):** the deployed staging frontend has no approval center, step-up prompt, platform-wide audit screen or device fleet screen. These screens are built on `loohar-admin-screens` (61380fb) and pass a fixture-backed browser test (30/30, three screen sizes) and unit tests (5/5). That is not staging evidence. They stay FAIL until deployed to staging and re-run.
+
+Suite defects found and fixed in the suite (not product failures): wrong response key (`businesses` not `tenants`), wrong restaurant read route, audit history is rendered as cards not table rows, and an invalid assumption that support has at least as many permissions as auditor. A bug in my new step-up dialog (a wrong code signed the administrator out) was found by the fixture test and fixed before any deployment.
+
+Unverified: BR-09b (support session expiry through the screen; verified at the API as SUP-29) and BR-18c (15 minute token expiry in the browser; verified at the API).
+
+Passing in run 4 (27): Vercel protection (BR-01), two-step screens and sign-in for four roles (BR-04b/c), deployment identity (BR-02), staging-only data origin (BR-03), role permissions (BR-05), inventory, search and filter (BR-06), suspend and reactivate with tenant refused while suspended (BR-07), support and auditor refused from the screen and API (BR-08), support session banner (BR-09), self-approval refused (BR-11), per-restaurant audit history without secrets (BR-13a), tenant isolation (BR-15), direct URL and API bypass refused (BR-16, BR-17), logout (BR-18a), responsive layout at three sizes (BR-19), no console errors, 5xx or failed requests (BR-20).
+
 ## Finding from the follow-up run: audit over-fetch (FU-12)
 
 The audit endpoint returned each actor's full user record (phone, multi-factor state, expiry and login timestamps). No password hashes, multi-factor secrets or tokens were included, which FU-11 confirms.
@@ -77,7 +98,7 @@ Fix: explicit field selection in `apps/api/src/routes/superAdmin.js` (actor: id,
 ## Not verified or caveats
 
 - **EXP-05:** the refusal was `AUTH_REFRESH_TOKEN_REPLAY`, because the refresh token had already been used. That does not prove refusal at expiry. A local test (`scripts/account-expiry-db-test.mjs`, 5/5) covers an unused refresh token; it has not been run against staging.
-- **Browser interface:** these were API-level tests. The administrator console screens, support banner and countdown were not exercised by this suite in a browser here.
+- **Browser interface:** the API suites above are API-level. The browser results are in their own section.
 - **Production:** none of this ran in production. The device fleet migration is staging only. No Super Admin release is approved.
 - **Provisioning:** the staging administrators were created with the SQL scripts you ran; sample and automation accounts exist until cleaned up.
 - **Cause of #2** is unproven (above).
