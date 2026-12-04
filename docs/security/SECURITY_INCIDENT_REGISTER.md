@@ -1,0 +1,45 @@
+# Security incident register
+
+## INC-2026-12-04-01: staging administrator passwords printed in agent tool output
+
+| Field | Value |
+|---|---|
+| Environment | Staging only (Supabase `ilazzxrscfoccvholchi`, API `loohar-api-staging`). Production not involved. |
+| Detected | 2026-12-04, by the engineer (this agent) while masking a credential listing |
+| Cause | A BSD `sed` masking pattern using `\S` is not supported on macOS, so the filter failed and the plaintext of three throwaway staging administrator passwords was printed into the agent session output. |
+| Accounts | `staging-admin-owner-a` (PLATFORM_OWNER), `staging-admin-owner-b` (PLATFORM_OWNER), `staging-admin-support` (TECHNICAL_SUPPORT). Ids `stgadm...`. Example-domain test addresses, no real person, no customer data. MFA keys were never in the output. |
+| Exposure | The agent session transcript and tool output only. No repository, log, screenshot or committed file. |
+| Contained | 2026-12-04 05:30:01 UTC, by the owner running `STAGING_CONTAIN_EXPOSED_ADMINS.sql` (accounts DISABLED, access expired, sessionVersion +1, all sessions and support sessions revoked, one `admin.contained.staging` audit row each). |
+| Credential file | `staging-super-admins-eb545c.txt` deleted from the engineer's machine after verification. |
+
+### Independent verification (2026-12-04, by direct database reads and live sign-in attempts)
+
+| Check | Result |
+|---|---|
+| Account status | all three DISABLED; `accessExpiresAt` 05:30:01 (in the past); `sessionVersion` 2 |
+| New sign-in with the exposed passwords (three live attempts) | all three refused, 403 `AUTH_USER_INACTIVE`, no tokens returned |
+| Unrevoked sessions | 0 for all three. Their refresh tokens belong to those revoked sessions, so they cannot mint access tokens. Sessions revoked: 10 in total, 3 by containment, 7 earlier by token rotation. |
+| Existing access tokens | rejected: the middleware checks session revocation and `sessionVersion`; the same path was certified in the revocation tests (REV, 10 checks) |
+| Open support sessions | 0 |
+| Containment audit events | 3 (`admin.contained.staging`), created 05:30:01 |
+| Audit preservation | no audit rows deleted; earlier events for these actors are still present |
+
+### Review of activity during the exposure window
+
+The three accounts were created at about 21:47 UTC on 2026-12-03. Everything they did, from that time to containment:
+- owner-a: 4 successful sign-ins, 3 two-step challenges, 3 failed challenges, 4 failed enrolment attempts, 3 logouts, two-step enabled once. Last activity 23:56 UTC on 2026-12-03.
+- owner-b: 2 successful sign-ins and one two-step challenge (last at 04:54 UTC on 2026-12-04), two-step enabled once, one logout.
+- support: 1 sign-in, two-step enabled once.
+
+All of it is authentication and two-step enrolment. There were no tenant changes, approvals, support sessions, device actions, exports, or administrator creation by these accounts. The audit log has no source address, so activity cannot be tied to a person or location. The failed two-step and enrolment attempts on owner-a and the sign-in at 04:54 UTC on owner-b should be confirmed by the owner as theirs. Finding: **no evidence of unauthorized privileged actions; origin of the sign-ins is unattributable from the data, so it is unconfirmed.**
+
+### Corrective actions
+- Never print credential files. Mask only with a purely programmatic script that writes nothing sensitive to the output; the agent no longer uses `sed` for this.
+- Throwaway administrator passwords are still generated per run and kept in mode-600 files outside the repository.
+
+### Closure criteria
+1. Owner confirms the 04:54 UTC owner-b sign-in and the owner-a failed attempts were theirs (or flags them). **Open.**
+2. The cleanup of all temporary administrators has run, with owner approval. **Open (pending approval).**
+3. Passwords were unique to these accounts and are never reused. Satisfied.
+
+Status: **contained and verified; open until criteria 1 and 2 close.**
