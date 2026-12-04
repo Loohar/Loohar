@@ -31,3 +31,14 @@ No device has been tested. Software support is as follows.
 | Stripe Terminal readers | implemented through Stripe API; simulated readers only in tests | manual acceptance doc exists, not performed |
 | Tap to Pay / integrated card payment | not claimed | none |
 Rows to be added per tested device: manufacturer, model, Android version, SDK version, peripherals, test date, tester, result.
+
+## iOS TestFlight upload record (2026-12-03)
+- Source commit `e4c5e0d00c937eea62acb5a41628344724a8c315` (branch `loohar-admin-recovery`); staging API configuration; staging API certified at `5dae33d`.
+- Loohar POS `com.loohar.pos`, Loohar Restaurant `com.loohar.restaurant`, Loohar Driver `com.loohar.driver`: version 1.0, build 243, team `BWRCD237A5`. App Store Connect records exist (iOS 1.0 Prepare for Submission).
+- Changes since the 1.0.242 build: privacy manifest added to all three apps (no tracking, no required-reason API use by app code, account email, name and user id declared as collected for app functionality). Build numbers now follow the record's 1.0 version instead of 1.0.242.
+- Checked in each archive: bundle id, version, build, privacy manifest present, staging API host only, no production API host, no Vercel bypass strings, commit SHA recorded in `version.json`.
+- Upload: succeeded for all three. Apple processing status, the internal group "Loohar Internal Testing" and the tester assignment are not done: they need an App Store Connect login or API key.
+- Export compliance: `ITSAppUsesNonExemptEncryption` is not set in `Info.plist`, so App Store Connect asks the encryption question per build. The owner must answer it (HTTPS only is normally "exempt"); it is a legal declaration, so it was not set on the owner's behalf.
+- Warning from Apple: apps must use the iOS 27 SDK from April 2027.
+- Customer app: no native project exists yet. Intended identifiers: iOS bundle `com.loohar.customer`, Android package `com.loohar.customer`. Uses location for restaurant discovery, so it needs a location usage string.
+- Archives and manifest: `~/Documents/Loohar/Builds/testflight-1.0-b243-e4c5e0d/`.
