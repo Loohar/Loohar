@@ -12,7 +12,9 @@ import { join } from "node:path";
 const flag = (name, fallback) => { const i = process.argv.indexOf(`--${name}`); return i >= 0 ? process.argv[i + 1] : fallback; };
 const outDir = flag("out", join(homedir(), "Documents/Loohar/Release"));
 const run = crypto.randomBytes(3).toString("hex");
-const accounts = [
+// --accounts "exp-ui=35" creates only the named accounts (label=minutes), for the browser expiry test.
+const custom = flag("accounts", "");
+const accounts = custom ? custom.split(",").map((x) => { const [label, minutes] = x.split("="); return { label, minutes: Number(minutes) }; }) : [
   { label: "exp-b1", minutes: 20 }, { label: "exp-b2", minutes: 22 }, { label: "exp-b3", minutes: 24 },   // boundary, repeated three times
   { label: "exp-r1", minutes: 21 }, { label: "exp-r2", minutes: 23 },                                       // unused refresh token after expiry
   { label: "exp-v1", minutes: 180 }, { label: "exp-v2", minutes: 180 }                                      // revocation by an owner
