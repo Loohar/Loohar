@@ -1,6 +1,7 @@
 import { clearSession, getAccessToken, getRefreshToken, getSessionRevision, storeSession } from "../shared/auth.js";
 import { API_HEALTH_TIMEOUT_MS, DEFAULT_API_TIMEOUT_MS, fetchWithTimeout, retryTransientRequest } from "./networkRequest.js";
 import { resolveRealtimeOrigin } from "./realtimeConfig.js";
+import { STEP_UP_REQUIRED, hasStepUpHandler, requestStepUp } from "./stepUp.js";
 
 const isDev = import.meta.env.DEV;
 const localDevApiOrigin = [("http" + ":"), "", ("local" + "host")].join("/") + ":5001";
@@ -133,6 +134,7 @@ async function performApiRequest(path, options = {}) {
   delete requestOptions.skipDedupe;
   delete requestOptions.token;
   delete requestOptions.timeoutMs;
+  delete requestOptions.stepUpRetried;
   const timeoutMs = options.timeoutMs ?? DEFAULT_API_TIMEOUT_MS;
   const response = await fetchWithTimeout(url, requestOptions, timeoutMs);
 
@@ -159,6 +161,10 @@ async function performApiRequest(path, options = {}) {
       }
     }
     const payload = await parseApiError(response);
+    // A fresh authenticator code is needed: ask for it once, then repeat this request with it.
+    if (response.status === 403 && payload.code === STEP_UP_REQUIRED && !options.stepUpRetried && hasStepUpHandler() && !path.endsWith("/step-up")) {
+      if (await requestStepUp()) return performApiRequest(path, { ...options, stepUpRetried: true });
+    }
     if (response.status === 401 && options.clearOnUnauthorized !== false) clearStoredSessionForToken(token, payload.code || "unauthorized");
     // Sessions that still owe MFA setup or a password change go back through sign-in, which runs those steps.
     if (response.status === 403 && ["AUTH_MFA_ENROLLMENT_REQUIRED", "AUTH_PASSWORD_CHANGE_REQUIRED"].includes(payload.code) && options.clearOnUnauthorized !== false) {
