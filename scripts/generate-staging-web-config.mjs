@@ -8,8 +8,11 @@ const STAGING_API = process.env.STAGING_API_URL || "https://loohar-api-staging.o
 if (STAGING_API === PRODUCTION_API || !/^https:\/\/[a-z0-9.-]+$/.test(STAGING_API)) throw new Error("STAGING_API_URL must be an https staging origin.");
 
 const source = readFileSync(new URL("../apps/web/vercel.json", import.meta.url), "utf8");
-const config = JSON.parse(source.replaceAll(PRODUCTION_API, STAGING_API));
-if (JSON.stringify(config).includes(PRODUCTION_API)) throw new Error("Production API reference remains.");
+const PRODUCTION_HOST = new URL(PRODUCTION_API).host;
+const STAGING_HOST = new URL(STAGING_API).host;
+// The https origin and the websocket origin of the production API are both replaced (the Content-Security-Policy names both).
+const config = JSON.parse(source.replaceAll(PRODUCTION_API, STAGING_API).replaceAll(`wss://${PRODUCTION_HOST}`, `wss://${STAGING_HOST}`));
+if (JSON.stringify(config).includes(PRODUCTION_HOST)) throw new Error("Production API reference remains.");
 
 const noindex = { source: "/(.*)", headers: [{ key: "X-Robots-Tag", value: "noindex, nofollow, noarchive" }] };
 config.headers = [noindex, ...config.headers];
