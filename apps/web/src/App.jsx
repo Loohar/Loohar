@@ -4545,7 +4545,8 @@ const publicPageContent = {
     cards: [
       ["Email support", "Reach Loohar at support@loohar.com for account and product questions."],
       ["Restaurant setup", "Get help with menus, branding, restaurant URLs, delivery settings, and launch readiness."],
-      ["Account recovery", "Use the password reset flow when a restaurant owner or platform user needs secure account recovery."]
+      ["Account recovery", "Use the password reset flow when a restaurant owner or platform user needs secure account recovery."],
+      ["Loohar Customer app", "Questions about an order, or about your customer account in the Loohar Customer app: email support@loohar.com. Questions about food, pickup or delivery are best sent to the restaurant you ordered from."]
     ]
   },
   "/privacy": {
@@ -4555,6 +4556,8 @@ const publicPageContent = {
     cards: [
       ["Customer data", "Customer profiles, orders, loyalty, and delivery data belong inside the restaurant tenant experience."],
       ["Limited access", "Roles and permissions limit who can view operational and customer records."],
+      ["Deleting your customer account", "In the Loohar Customer app, open Customer and choose Delete account (or go to loohar.com/customer/delete-account while signed in) and confirm with your password. Your login, name, email, phone, saved addresses and favourites are erased and you are signed out everywhere. Restaurants must keep records of past orders and payments for tax and accounting, so those remain, no longer linked to your name or contact details."],
+      ["Card details", "Cards are entered only in Stripe's secure payment form. Loohar does not receive or store card numbers."],
       ["Policy readiness", "Legal review should confirm final privacy language before large-scale commercialization."]
     ]
   },
