@@ -152,12 +152,14 @@ CREATE TRIGGER "FinancialCorrectionApproval_guard" BEFORE UPDATE OR DELETE ON "F
 CREATE TRIGGER "FinancialCorrectionPolicy_guard" BEFORE UPDATE OR DELETE ON "FinancialCorrectionPolicy" FOR EACH ROW EXECUTE FUNCTION loohar_finance_guard();
 CREATE TRIGGER "BusinessDayClose_guard" BEFORE UPDATE OR DELETE ON "BusinessDayClose" FOR EACH ROW EXECUTE FUNCTION loohar_finance_guard();
 
--- Over-correction backstop, checked at commit. The application also locks the payment row.
+-- Over-correction backstop, checked on every insert. It takes the payment row lock first so that two
+-- concurrent corrections are serialised and the second sees the first. It is deliberately NOT deferred:
+-- Prisma 5.22 did not surface a failure of a deferred trigger at COMMIT in an interactive transaction.
 CREATE FUNCTION loohar_finance_check_total() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE captured INTEGER; reduced INTEGER;
 BEGIN
   IF NEW."orderPaymentId" IS NULL THEN RETURN NULL; END IF;
-  SELECT "totalCents" INTO captured FROM "RestaurantOrderPayment" WHERE "id" = NEW."orderPaymentId";
+  SELECT "totalCents" INTO captured FROM "RestaurantOrderPayment" WHERE "id" = NEW."orderPaymentId" FOR UPDATE;
   IF captured IS NULL THEN RETURN NULL; END IF;
   SELECT COALESCE(-SUM("amountCents"), 0) INTO reduced FROM "FinancialCorrectionEntry"
    WHERE "orderPaymentId" = NEW."orderPaymentId"
@@ -168,5 +170,5 @@ BEGIN
   END IF;
   RETURN NULL;
 END $$;
-CREATE CONSTRAINT TRIGGER "FinancialCorrectionEntry_total_check" AFTER INSERT ON "FinancialCorrectionEntry"
-  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION loohar_finance_check_total();
+CREATE TRIGGER "FinancialCorrectionEntry_total_check" AFTER INSERT ON "FinancialCorrectionEntry"
+  FOR EACH ROW EXECUTE FUNCTION loohar_finance_check_total();
