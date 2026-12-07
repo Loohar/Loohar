@@ -24,6 +24,7 @@ Active development, unattended automated testing and waiting or blocked time are
 | 2026-12-07 | 00:45-in progress | Printer routing and SUNMI | Started in an isolated worktree on a branch from loohar-staging-rc-1 (d9772ff); work delegated to a background engineering agent while certification tests run | not measured | not measured | not measured | not measured; start time from task launch | loohar-printer-routing @ branch base d9772ff | none (branch only) | In progress |
 | 2026-12-07 | 00:45-in progress | Financial corrections design | Started in an isolated worktree on a branch from loohar-staging-rc-1 (d9772ff); work delegated to a background engineering agent while certification tests run | not measured | not measured | not measured | not measured; start time from task launch | loohar-financial-corrections @ branch base d9772ff | none (branch only) | In progress |
 | 2026-12-07 | 00:45-00:49 | Printer routing and SUNMI | Verified agent result: printer driver contract, routing, persistent queue (retry, duplicate prevention, crash recovery), SUNMI research and acceptance plan; not wired into POS | not measured | 17 unit tests run in seconds | not measured | agent run took about 3.4 minutes (measured by the task record); my review time not measured | loohar-printer-routing @ 0318599 | none (branch only) | Foundation complete, not integrated |
+| 2026-12-07 | 00:45-00:50 | Financial corrections design | Verified agent result: append-only correction design, processor constraints, proposed-default policy engine, draft ledger migration (not applied), owner decision list | not measured | 14 unit tests run in seconds | not measured | agent run about 3.7 minutes (task record); my review time not measured | loohar-financial-corrections @ 8d7d21e | none (branch only) | Design complete, awaiting owner decisions |
 
 ## Details
 
@@ -134,4 +135,10 @@ Active development, unattended automated testing and waiting or blocked time are
 - Test results: 17/17 pass, re-run by me; no hardware tested; SUNMI SDK license, model support and Maven access unconfirmed
 - Outstanding blockers: Owner decisions: SUNMI models, SDK licence review, external printer scope. Physical devices needed.
 - Next action: Wire behind a default-off flag after owner decisions
+
+### 2026-12-07 00:45-00:50: Financial corrections design
+- Files or components: docs/pos/FINANCIAL_CORRECTIONS_DESIGN.md, docs/pos/financial_corrections_append_only.draft.sql, apps/api/src/services/financialCorrectionPolicy.js, scripts/financial-correction-policy-test.mjs
+- Test results: 14/14 pass, re-run by me; draft SQL never run on a database; Stripe Terminal tip rules and Authorize.net tip rules unverified
+- Outstanding blockers: Owner decisions on approval tiers, post-close corrections, self-approval, tip window, reason codes
+- Next action: Implement after the owner approves the policy
 
