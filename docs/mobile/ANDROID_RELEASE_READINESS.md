@@ -156,3 +156,35 @@ Use `--env production` only after the owner approves a production internal-testi
    created after 2023-11-13 face extra pre-production testing rules).
 4. Confirm the privacy policy URL and that its text matches the Data safety worksheet.
 5. Whether to enable R8 minification (finding 9).
+
+## 10. Update: signed staging builds (2026-12-07, owner-approved direction)
+
+Signed with the existing Loohar release configuration through `scripts/build-android-apps.mjs`
+(it reads the signing file itself; no secret was read, printed or copied). Every APK and AAB reports
+certificate SHA-256 `7c4dac2c6a3a0745aa6776268d6a1e88e5a17d21fcd587f8864e28e77602df42`, identical to the
+fingerprint recorded for the v1.0.236 builds. That confirms the same key; it does not by itself prove
+who holds the Play account.
+
+Location: `~/Documents/Loohar/Builds/android-staging-000d262/` (outside the repo) with `SHA256SUMS.txt`
+and `manifest.json`. Built from `000d262` (POS, Restaurant, Driver; versionCode 298). Customer
+(`com.loohar.customer`, versionCode 303) was built from a throwaway checkout of `loohar-customer-app`
+(`7a3505f`) with the same manifest hardening and customer entries added to the android scripts there;
+that was not merged, so the customer app needs the same hardening on its own branch.
+
+Checks run: static guard, staging host scan of web bundle, APK and AAB (all passed), permission list
+(INTERNET only), merged manifest, install and cold launch of all four signed release APKs on the
+`loohar-cert` arm64 emulator (Android 16): all start, show their sign-in or discovery screen, and POS,
+Restaurant and Driver show "Live API: Connected" (staging).
+
+Not tested: sign-in, MFA, secure-storage write/read, offline cash sale, printing, push, the Play
+install path, network isolation by traffic capture (only configuration and host scan), and the AABs
+(built and signature-checked, not installed via bundletool).
+
+Customer finding: "Use my location" in the discovery screen calls `navigator.geolocation`, but no
+location permission is declared, so it cannot work in the app. Adding `ACCESS_COARSE_LOCATION` would
+change the Data safety answers; owner decision.
+
+R8: branch `loohar-android-r8-experiment` (`9bf8478`) enables `minifyEnabled true` with keep rules for
+Capacitor, the secure-storage plugin and app classes. POS signed APK built (3,186,743 bytes), installs,
+launches, shows Connected, no fatal log lines. It is NOT the default: authentication, secure storage,
+offline sale and Restaurant/Driver minified builds were not regression-tested. Merge only after those pass.
