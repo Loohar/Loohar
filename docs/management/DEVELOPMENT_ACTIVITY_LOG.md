@@ -23,6 +23,7 @@ Active development, unattended automated testing and waiting or blocked time are
 | 2026-12-07 | 00:45-in progress | Enterprise device management | Started in an isolated worktree on a branch from loohar-staging-rc-1 (d9772ff); work delegated to a background engineering agent while certification tests run | not measured | not measured | not measured | not measured; start time from task launch | loohar-device-management @ branch base d9772ff | none (branch only) | In progress |
 | 2026-12-07 | 00:45-in progress | Printer routing and SUNMI | Started in an isolated worktree on a branch from loohar-staging-rc-1 (d9772ff); work delegated to a background engineering agent while certification tests run | not measured | not measured | not measured | not measured; start time from task launch | loohar-printer-routing @ branch base d9772ff | none (branch only) | In progress |
 | 2026-12-07 | 00:45-in progress | Financial corrections design | Started in an isolated worktree on a branch from loohar-staging-rc-1 (d9772ff); work delegated to a background engineering agent while certification tests run | not measured | not measured | not measured | not measured; start time from task launch | loohar-financial-corrections @ branch base d9772ff | none (branch only) | In progress |
+| 2026-12-07 | 00:45-00:49 | Printer routing and SUNMI | Verified agent result: printer driver contract, routing, persistent queue (retry, duplicate prevention, crash recovery), SUNMI research and acceptance plan; not wired into POS | not measured | 17 unit tests run in seconds | not measured | agent run took about 3.4 minutes (measured by the task record); my review time not measured | loohar-printer-routing @ 0318599 | none (branch only) | Foundation complete, not integrated |
 
 ## Details
 
@@ -127,4 +128,10 @@ Active development, unattended automated testing and waiting or blocked time are
 - Test results: pending
 - Outstanding blockers: none yet
 - Next action: Review agent report, verify results independently, record commits
+
+### 2026-12-07 00:45-00:49: Printer routing and SUNMI
+- Files or components: apps/shared/printing/*, scripts/printer-queue-test.mjs, docs/operations/SUNMI_PRINTER_INTEGRATION.md
+- Test results: 17/17 pass, re-run by me; no hardware tested; SUNMI SDK license, model support and Maven access unconfirmed
+- Outstanding blockers: Owner decisions: SUNMI models, SDK licence review, external printer scope. Physical devices needed.
+- Next action: Wire behind a default-off flag after owner decisions
 
