@@ -5,3 +5,4 @@ export * from "./routing.js";
 export * from "./storage.js";
 export * from "./queue.js";
 export * from "./escpos.js";
+export * from "./dispatch.js";
