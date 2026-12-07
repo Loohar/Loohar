@@ -30,6 +30,9 @@ const stable = process.argv.includes("--stable-auditor");
 if (stable) { A.auditor = owners["auto-auditor"]; K.auditor = ownerKeys["auditor"]; }
 for (const [k, v] of Object.entries(A)) if (!v) { console.error(`missing account: ${k}`); process.exit(2); }
 
+// Fresh owner accounts are unenrolled: enrol them through the normal API (never bypassed) and keep the keys in a private file.
+const ownerKeyFile = ownersFile.replace(".txt", "-mfa.txt");
+for (const [k, label] of [["owner", "owner-a"], ["owner2", "owner-b"]]) if (!K[k]) K[k] = await enrolViaApi(A[k], label, ownerKeys, ownerKeyFile);
 const browser = await chromium.launch({ channel: "chrome" });
 const sessions = [];
 const open = async (label, viewport) => { const s = await openSession(browser, { share, viewport, label }); sessions.push(s); return s; };
@@ -37,7 +40,7 @@ const guarded = async (id, name, fn) => { try { await fn(); } catch (e) { rec.fa
 const adminApi = (token, method, path, body) => apiCall(method, `/api/admin${path}`, { token, body });
 const stepUp = async (token, label, secret) => (await adminApi(token, "POST", "/step-up", { code: await freshCode(label, secret) })).status === 200;
 
-async function enrolViaApi(account, label) {
+async function enrolViaApi(account, label, store = browserKeys, storeFile = browserKeyFile) {
   const login = await apiCall("POST", "/api/auth/login", { body: account });
   const limited = login.json.accessToken || login.json.token;
   if (!limited) throw new Error(`cannot sign in ${label}: ${login.status} ${login.code}`);
@@ -45,7 +48,7 @@ async function enrolViaApi(account, label) {
   const secret = start.json.enrollment?.secret;
   const done = await apiCall("POST", "/api/auth/mfa/enroll/confirm", { token: limited, body: { code: codeNow(secret), currentPassword: account.password } });
   if (done.status !== 200) throw new Error(`enrolment failed ${label}: ${done.status}`);
-  browserKeys[label] = secret; saveKeys(browserKeyFile, browserKeys);
+  store[label] = secret; saveKeys(storeFile, store);
   await sleep(31000); // the enrolment used this time window's code; the sign-in must not reuse it (replay protection refuses that, correctly)
   return secret;
 }
