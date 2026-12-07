@@ -51,6 +51,8 @@ function renderEmail({ subject, template, data = {} }) {
     body = resetUrl
       ? `<p>Welcome to ${escapeHtml(platformName)}.</p><p>Your restaurant account is ready. Use the secure link below to set your password and sign in.</p><p><a href="${escapeHtml(resetUrl)}">Set your password</a></p><p>This link expires at ${escapeHtml(data.expiresAt || "the configured expiration time")}.</p>`
       : `<p>Welcome to ${escapeHtml(platformName)}.</p><p>Your account is ready. Ask your platform owner to send a password setup link if you cannot sign in.</p>`;
+  } else if (template === "device_alert") {
+    body = `<p>${escapeHtml(data.headline || "Device status change")}</p><p>${escapeHtml(data.detail || "")}</p>`;
   } else if (template === "order_receipt" && data.receipt) {
     return renderOrderReceiptEmail({ receipt: data.receipt, platformName, trackingUrl: data.trackingUrl || "" });
   } else if (template === "password_reset") {

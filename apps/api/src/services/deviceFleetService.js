@@ -81,6 +81,7 @@ export async function revokeDeviceByAdmin({ deviceId, adminUserId, reason }) {
   const why = String(reason || "").trim();
   if (why.length < 10 || why.length > 300) { const e = new Error("Give a reason of 10 to 300 characters."); e.status = 400; e.code = "DEVICE_REASON_REQUIRED"; throw e; }
   await prisma.posDevice.update({ where: { id: device.id }, data: { status: "REVOKED", revokedAt: new Date() } });
+  await prisma.posDeviceCredential.updateMany({ where: { restaurantId: device.restaurantId, deviceId: device.id, status: "ACTIVE" }, data: { status: "REVOKED", revokedAt: new Date(), revokedReason: "device revoked by administrator" } });
   await recordAudit({ actorUserId: adminUserId, restaurantId: device.restaurantId, action: "device.revoked.by_admin", entityType: "PosDevice", entityId: device.id, metadata: { reason: why, previousStatus: device.status } });
   return { id: device.id, status: "REVOKED" };
 }
@@ -147,7 +148,7 @@ export async function assignDevice({ restaurantId, deviceId, actorUserId, body =
 }
 
 // Applies the alert rules to one restaurant's devices. The conditional update makes each notice fire once even when two sweeps overlap.
-export async function sweepConnectivityAlerts({ restaurantId, now = Date.now(), db = prisma, audit = recordAudit }) {
+export async function sweepConnectivityAlerts({ restaurantId, now = Date.now(), db = prisma, audit = recordAudit, withDevices = false }) {
   const devices = await db.posDevice.findMany({ where: { restaurantId, OR: [{ status: "ACTIVE" }, { connectivityAlert: { not: null } }] }, select: DEVICE_PUBLIC_SELECT, take: 1000 });
   const notices = [];
   for (const device of devices) {
@@ -162,5 +163,5 @@ export async function sweepConnectivityAlerts({ restaurantId, now = Date.now(), 
     await audit({ actorUserId: null, restaurantId, action: `device.connectivity.${decision.action === "alert" ? decision.level : "recovered"}`, entityType: "PosDevice", entityId: device.id, metadata: { lastHeartbeatAt: device.lastHeartbeatAt } });
     notices.push(notice);
   }
-  return notices;
+  return withDevices ? { notices, devices: devices.map((d) => withConnection(d, now)) } : notices;
 }

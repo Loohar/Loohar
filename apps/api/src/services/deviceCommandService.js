@@ -2,9 +2,10 @@
 // There is no transport and nothing here runs code on a device. A command is a signed, expiring, idempotent record
 // that names one allowlisted action; the app (not this service) decides how to perform that action. See
 // docs/operations/DEVICE_REMOTE_COMMANDS.md.
-import { createHmac, timingSafeEqual } from "node:crypto";
 import { prisma } from "../config/prisma.js";
 import { recordAudit } from "./auditService.js";
+import { deviceCommandKeyProvider } from "./deviceCommandKeyProvider.js";
+import { revokeDeviceCredentials } from "./deviceCredentialService.js";
 
 // type -> policy. No parameters are accepted for any command; paramsJson is reserved and must stay empty.
 export const COMMAND_POLICY = Object.freeze({
@@ -24,24 +25,21 @@ export function commandsEnabled(env = process.env) {
   return env.DEVICE_COMMANDS_ENABLED === "true" && env.DEVICE_COMMANDS_KILL_SWITCH !== "true";
 }
 
-function signingKey(env = process.env) {
-  const key = env.DEVICE_COMMAND_SIGNING_KEY;
-  if (!key || key.length < 32) throw fail(503, "COMMAND_SIGNING_UNAVAILABLE", "Remote commands are not configured.");
-  return key;
+function commandPayload({ restaurantId, deviceId, commandType, idempotencyKey, expiresAt }) {
+  return [restaurantId, deviceId, commandType, idempotencyKey, new Date(expiresAt).toISOString()].join("\n");
 }
 
 // The signature binds tenant, device, type, idempotency key and expiry so a record cannot be replayed on another device or tenant.
-export function signCommand({ restaurantId, deviceId, commandType, idempotencyKey, expiresAt }, env = process.env) {
-  const payload = [restaurantId, deviceId, commandType, idempotencyKey, new Date(expiresAt).toISOString()].join("\n");
-  return createHmac("sha256", signingKey(env)).update(payload).digest("hex");
+// Stored as "<keyId>:<hex>" so a rotated key still verifies commands that have not yet expired.
+export async function signCommand(fields, keys = deviceCommandKeyProvider()) {
+  const { keyId, signature } = await keys.sign(commandPayload(fields));
+  return `${keyId}:${signature}`;
 }
 
-export function verifyCommandSignature(command, env = process.env) {
-  try {
-    const expected = Buffer.from(signCommand(command, env), "hex");
-    const given = Buffer.from(String(command.signature || ""), "hex");
-    return expected.length === given.length && timingSafeEqual(expected, given);
-  } catch { return false; }
+export async function verifyCommandSignature(command, keys = deviceCommandKeyProvider()) {
+  const [keyId, signature] = String(command.signature || "").split(":");
+  if (!keyId || !signature) return false;
+  return keys.verify(commandPayload(command), keyId, signature);
 }
 
 export function validateCommandRequest({ commandType, idempotencyKey, reason, params }) {
@@ -54,7 +52,7 @@ export function validateCommandRequest({ commandType, idempotencyKey, reason, pa
 }
 
 // Request a command. restaurantId is the authenticated tenant; the device is looked up inside it.
-export async function requestCommand({ restaurantId, deviceId, actorUserId, input, now = Date.now(), db = prisma, audit = recordAudit, env = process.env }) {
+export async function requestCommand({ restaurantId, deviceId, actorUserId, input, now = Date.now(), db = prisma, audit = recordAudit, env = process.env, keys = deviceCommandKeyProvider(env) }) {
   if (!commandsEnabled(env)) throw fail(503, "COMMANDS_DISABLED", "Remote commands are switched off.");
   const valid = validateCommandRequest(input);
   const device = await db.posDevice.findFirst({ where: { id: deviceId, restaurantId }, select: { id: true, status: true } });
@@ -69,7 +67,7 @@ export async function requestCommand({ restaurantId, deviceId, actorUserId, inpu
   if (recent >= COMMAND_RATE_LIMIT.perDevicePerHour) throw fail(429, "COMMAND_RATE_LIMITED", "Too many commands for this device. Try again later.");
   const policy = COMMAND_POLICY[valid.commandType];
   const expiresAt = new Date(now + policy.ttlMs);
-  const signature = signCommand({ restaurantId, deviceId: device.id, commandType: valid.commandType, idempotencyKey: valid.idempotencyKey, expiresAt }, env);
+  const signature = await signCommand({ restaurantId, deviceId: device.id, commandType: valid.commandType, idempotencyKey: valid.idempotencyKey, expiresAt }, keys);
   const command = await db.posDeviceCommand.create({ data: {
     restaurantId, deviceId: device.id, commandType: valid.commandType, idempotencyKey: valid.idempotencyKey, reason: valid.reason,
     status: policy.destructive ? "PENDING_APPROVAL" : "PENDING", signature, requestedByUserId: actorUserId, expiresAt
@@ -94,22 +92,39 @@ export async function decideCommand({ restaurantId, commandId, actorUserId, appr
 }
 
 // What a device may fetch: only its own, unexpired, approved commands, and only if the signature still verifies.
-export async function pendingCommandsForDevice({ restaurantId, deviceId, now = Date.now(), db = prisma, env = process.env }) {
+// Fetching marks a command DELIVERED; it is offered again until acknowledged or expired.
+export async function pendingCommandsForDevice({ restaurantId, deviceId, now = Date.now(), db = prisma, env = process.env, keys = deviceCommandKeyProvider(env) }) {
   if (!commandsEnabled(env)) return [];
-  const rows = await db.posDeviceCommand.findMany({ where: { restaurantId, deviceId, status: "PENDING", expiresAt: { gt: new Date(now) } }, orderBy: { createdAt: "asc" }, take: 5 });
-  return rows.filter((row) => verifyCommandSignature(row, env)).map((row) => ({ id: row.id, commandType: row.commandType, expiresAt: row.expiresAt, signature: row.signature, idempotencyKey: row.idempotencyKey }));
+  const rows = await db.posDeviceCommand.findMany({ where: { restaurantId, deviceId, status: { in: ["PENDING", "DELIVERED"] }, expiresAt: { gt: new Date(now) } }, orderBy: { createdAt: "asc" }, take: 5 });
+  const out = [];
+  for (const row of rows) {
+    if (!(await verifyCommandSignature(row, keys))) continue;
+    if (row.status === "PENDING") await db.posDeviceCommand.updateMany({ where: { id: row.id, restaurantId, status: "PENDING" }, data: { status: "DELIVERED", deliveredAt: new Date(now) } });
+    out.push({ id: row.id, commandType: row.commandType, expiresAt: row.expiresAt, signature: row.signature, idempotencyKey: row.idempotencyKey });
+  }
+  return out;
+}
+
+export async function listCommands({ restaurantId, deviceId, db = prisma }) {
+  const rows = await db.posDeviceCommand.findMany({ where: { restaurantId, deviceId }, orderBy: { createdAt: "desc" }, take: 50 });
+  return rows.map(({ signature, paramsJson, ...rest }) => rest);
 }
 
 // The device reports the outcome once. A second acknowledgement, or one for an expired command, changes nothing.
 export async function acknowledgeCommand({ restaurantId, deviceId, commandId, result, now = Date.now(), db = prisma, audit = recordAudit }) {
   if (!ACK_RESULTS.includes(result)) throw fail(400, "ACK_RESULT_INVALID", `result must be one of ${ACK_RESULTS.join(", ")}.`);
   const status = result === "ok" ? "ACKNOWLEDGED" : "FAILED";
+  const command = await db.posDeviceCommand.findFirst({ where: { id: commandId, restaurantId, deviceId } });
   const claimed = await db.posDeviceCommand.updateMany({
     where: { id: commandId, restaurantId, deviceId, status: { in: ["PENDING", "DELIVERED"] }, expiresAt: { gt: new Date(now) } },
     data: { status, resultCode: result, acknowledgedAt: new Date(now) }
   });
   if (claimed.count !== 1) throw fail(409, "COMMAND_NOT_ACKNOWLEDGEABLE", "This command can no longer be acknowledged.");
-  await audit({ actorUserId: null, restaurantId, action: "device.command.acknowledged", entityType: "PosDeviceCommand", entityId: commandId, metadata: { deviceId, result, before: { commandStatus: "PENDING" }, after: { commandStatus: status } } });
+  await audit({ actorUserId: null, restaurantId, action: "device.command.acknowledged", entityType: "PosDeviceCommand", entityId: commandId, metadata: { deviceId, commandType: command?.commandType, result, before: { commandStatus: command?.status }, after: { commandStatus: status } } });
+  if (result === "ok" && command?.commandType === "revoke_credentials") {
+    await revokeDeviceCredentials({ restaurantId, deviceId, actorUserId: command.approvedByUserId || command.requestedByUserId, reason: "Revoked by approved remote command", now, db, audit });
+    await db.posDevice.updateMany({ where: { id: deviceId, restaurantId }, data: { status: "REVOKED", revokedAt: new Date(now) } });
+  }
   return { id: commandId, status };
 }
 

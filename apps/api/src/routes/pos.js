@@ -5,6 +5,7 @@ import { prisma } from "../config/prisma.js";
 import { forbidInSupportSession, requireAuth } from "../middleware/auth.js";
 import { featureGuard } from "../middleware/entitlements.js";
 import { requirePosSession } from "../middleware/posSession.js";
+import { createEnrolmentCode, revokeDeviceCredentials } from "../services/deviceCredentialService.js";
 import { DEVICE_PUBLIC_SELECT, assignDevice, publicDevice, recordHeartbeat, restaurantDeviceDashboard, withConnection } from "../services/deviceFleetService.js";
 import {
   cancelTerminalPayment,
@@ -114,6 +115,14 @@ const heartbeatLimiter = rateLimit({
   keyGenerator: (req) => `hb:${req.resolvedRestaurantId || "none"}:${req.get("x-loohar-device-id") || "none"}`,
   validate: { keyGeneratorIpFallback: false },
   message: { error: "Heartbeats are arriving too quickly.", code: "RATE_LIMITED" }
+});
+
+const enrolmentLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many device enrolment requests. Please wait.", code: "RATE_LIMITED" }
 });
 
 const posPinLimiter = rateLimit({
@@ -682,6 +691,39 @@ router.get("/:restaurantId/pos/devices", posReadLimiter, async (req, res, next) 
   }
 });
 
+router.post("/:restaurantId/pos/devices/:deviceId/enrolment-code", enrolmentLimiter, async (req, res, next) => {
+  try {
+    await assertPosPermission(req.user, req.resolvedRestaurantId, POS_PERMISSION.MANAGE_DEVICES);
+    res.status(201).json(await createEnrolmentCode({ restaurantId: req.resolvedRestaurantId, deviceId: req.params.deviceId, actorUserId: req.user.id }));
+  } catch (error) {
+    if (error.status && error.code) return res.status(error.status).json({ error: error.message, code: error.code });
+    next(error);
+  }
+});
+
+router.post("/:restaurantId/pos/devices/:deviceId/credential/revoke", enrolmentLimiter, async (req, res, next) => {
+  try {
+    await assertPosPermission(req.user, req.resolvedRestaurantId, POS_PERMISSION.MANAGE_DEVICES);
+    res.json(await revokeDeviceCredentials({ restaurantId: req.resolvedRestaurantId, deviceId: req.params.deviceId, actorUserId: req.user.id, reason: req.body?.reason }));
+  } catch (error) {
+    if (error.status && error.code) return res.status(error.status).json({ error: error.message, code: error.code });
+    next(error);
+  }
+});
+
+// Designate which employees receive device failure notices (owners always do).
+router.patch("/:restaurantId/pos/device-alert-recipients/:staffId", async (req, res, next) => {
+  try {
+    await assertPosPermission(req.user, req.resolvedRestaurantId, POS_PERMISSION.MANAGE_DEVICES);
+    const receives = req.body?.receivesDeviceAlerts === true;
+    const r = await prisma.restaurantStaff.updateMany({ where: { id: req.params.staffId, restaurantId: req.resolvedRestaurantId, active: true }, data: { receivesDeviceAlerts: receives } });
+    if (r.count !== 1) return res.status(404).json({ error: "Employee not found.", code: "STAFF_NOT_FOUND" });
+    res.json({ staffId: req.params.staffId, receivesDeviceAlerts: receives });
+  } catch (error) {
+    next(error);
+  }
+});
+
 router.get("/:restaurantId/pos/devices/dashboard", posReadLimiter, async (req, res, next) => {
   try {
     res.json(await restaurantDeviceDashboard({ restaurantId: req.resolvedRestaurantId }));
@@ -701,6 +743,7 @@ router.patch("/:restaurantId/pos/devices/:deviceId/assignment", async (req, res,
   }
 });
 
+// Legacy heartbeat authenticated by the employee POS session. New devices use POST /api/device/heartbeat with a device credential.
 router.post("/:restaurantId/pos/devices/heartbeat", heartbeatLimiter, requirePosSession, async (req, res, next) => {
   try {
     const device = await recordHeartbeat({ restaurantId: req.resolvedRestaurantId, deviceId: req.posSession.deviceId, body: req.body });

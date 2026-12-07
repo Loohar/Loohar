@@ -1,7 +1,23 @@
 // Pure connectivity rules for POS devices. No database or clock access: callers pass the device row and "now".
 
-export const DEVICE_ONLINE_MS = 3 * 60_000;
-export const DEVICE_STALE_MS = 15 * 60_000;
+// Heartbeat cadence is configurable (default 60 s). A device is delayed ("stale", warning) after 3 missed heartbeats and
+// offline (critical) after 5 minutes without contact.
+export const DEFAULT_HEARTBEAT_SECONDS = 60;
+export const MISSED_HEARTBEATS_FOR_WARNING = 3;
+export const CRITICAL_AFTER_MS = 5 * 60_000;
+
+export function heartbeatIntervalSeconds(env = process.env) {
+  const n = Number(env.DEVICE_HEARTBEAT_INTERVAL_SECONDS);
+  return Number.isFinite(n) && n >= 15 && n <= 300 ? Math.round(n) : DEFAULT_HEARTBEAT_SECONDS;
+}
+
+export function deviceThresholds(env = process.env) {
+  const onlineMs = heartbeatIntervalSeconds(env) * MISSED_HEARTBEATS_FOR_WARNING * 1000;
+  return { onlineMs, staleMs: Math.max(CRITICAL_AFTER_MS, onlineMs + heartbeatIntervalSeconds(env) * 1000) };
+}
+
+export const DEVICE_ONLINE_MS = deviceThresholds({}).onlineMs;
+export const DEVICE_STALE_MS = deviceThresholds({}).staleMs;
 
 export const CONNECTIVITY = Object.freeze({ ONLINE: "online", STALE: "stale", OFFLINE: "offline", NEVER_SEEN: "never_seen", INACTIVE: "inactive" });
 
@@ -11,8 +27,9 @@ export function lastContactMs(device) {
 
 // Server-side state from heartbeat age. A non-active device (pending, suspended, revoked) is never "offline".
 export function connectivityState(device, now = Date.now(), thresholds = {}) {
-  const online = thresholds.onlineMs ?? DEVICE_ONLINE_MS;
-  const stale = thresholds.staleMs ?? DEVICE_STALE_MS;
+  const defaults = deviceThresholds();
+  const online = thresholds.onlineMs ?? defaults.onlineMs;
+  const stale = thresholds.staleMs ?? defaults.staleMs;
   if (!device || device.status !== "ACTIVE") return CONNECTIVITY.INACTIVE;
   const last = lastContactMs(device);
   if (!last) return CONNECTIVITY.NEVER_SEEN;
