@@ -59,10 +59,32 @@ One `AuditLog` row per transition: `device.command.requested`, `.approved`, `.re
 
 Tests in `scripts/device-management-test.mjs` run the service against an in-memory store that applies each `where` clause, so a missing `restaurantId` filter fails: tenant A cannot request, approve, acknowledge or read tenant B's device or commands, and a signature minted for one tenant does not verify for another.
 
+## Approved direction and what is implemented
+
+Owner-approved (subject to production acceptance): device credentials independent of employee sessions; enrolment by authorized, tenant-bound codes; heartbeat default 60 s (configurable); warning after 3 missed heartbeats and critical after 5 minutes; notices to restaurant owners and designated managers, with serious incidents to a configurable platform address; allowlisted commands only; signing keys from a managed secrets service or KMS; no arbitrary shell execution, ever.
+
+### Device credentials and enrolment
+- `PosDeviceCredential`: one per device (partial unique index allows a single ACTIVE row). The token is `ldc_<credentialId>_<secret>`, shown once; only the SHA-256 of the secret (a 36-byte random value) is stored. Lookup is by credential id and compared in constant time. The restaurant and device come from the stored row, never from the URL, body or an employee session.
+- Enrolment: a manager with the manage-devices permission calls `POST /api/restaurants/:restaurantId/pos/devices/:deviceId/enrolment-code`. The 12-character code expires in 15 minutes, is single use (conditional update is the claim), and a newer code cancels older unused ones. Only its hash is stored. The device calls `POST /api/device/enrol` (10 attempts per 15 minutes per address) and receives its credential. Re-enrolment revokes the previous credential.
+- Rotation: `POST /api/device/credential/rotate` with the current credential; the old one stops working immediately and presenting it again is refused. Revocation: `POST .../devices/:deviceId/credential/revoke` (reason required), the admin device revoke, and an acknowledged `revoke_credentials` command all revoke credentials.
+- Device endpoints (all credential-authenticated, rate limited per credential): `POST /api/device/heartbeat`, `GET /api/device/commands`, `POST /api/device/commands/:id/ack`. The older employee-session heartbeat route remains for existing clients and should be retired once devices enrol.
+
+### Connectivity and alerts
+- `DEVICE_HEARTBEAT_INTERVAL_SECONDS` (15-300, default 60). Online up to 3 intervals, delayed (warning) after that, offline (critical) after 5 minutes (never earlier than one interval beyond the warning point).
+- Scheduler: `DEVICE_ALERT_SCHEDULER_ENABLED=true` turns it on (default off); `DEVICE_ALERT_SWEEP_SECONDS` (15-600, default 60). Each device alert is claimed with a compare-and-set on the stored alert level, so any number of API instances can run it and a notice is sent by exactly one. Delivery is at most once: a crash between claim and send drops that one notice rather than repeating it.
+- Recipients: active owners of the restaurant plus staff marked `receivesDeviceAlerts` (`PATCH /api/restaurants/:id/pos/device-alert-recipients/:staffId`). When every active device of a restaurant with at least two devices is offline, a notice also goes to `DEVICE_PLATFORM_ALERT_EMAIL` (default contact@loohar.com). Email goes through the existing notification provider policy, so staging uses the console provider and sends nothing real.
+
+### Signing keys
+Commands are signed through a key-provider interface (`deviceCommandKeyProvider.js`): `sign`, `verify`, `currentKeyId`. The signature is stored as `<keyId>:<hex>` so a rotated key still verifies commands that have not expired. `EnvKeyProvider` reads `DEVICE_COMMAND_SIGNING_KEY` and refuses to run when `NODE_ENV=production` or `APP_ENV` is staging, preview, sandbox or production: development only. `KmsKeyProvider` is a refusing stub. KMS options to evaluate (nothing is purchased or configured): AWS KMS (HMAC keys with GenerateMac/VerifyMac), Google Cloud KMS (MacSign/MacVerify), Azure Key Vault (managed HSM keys), HashiCorp Vault transit (hmac). Prefer a provider where the key never leaves the service. `DEVICE_COMMAND_KEY_PROVIDER=kms` selects the stub until one is implemented.
+
+### Admin routes
+`GET /api/admin/devices/:deviceId/commands` (devices.read); `POST /api/admin/devices/:deviceId/commands` and `POST /api/admin/device-commands/:commandId/approve|reject` (devices.manage, fresh step-up). Destructive commands need a different administrator to approve the command record; this uses the command's own two-person state rather than `AdminApproval`, because the approval must be bound to a specific command id, device and expiry. The restaurant is taken from the stored device or command, and the service filters every query by it.
+
 ## Open decisions for the owner
 
-1. Whether restaurant owners may request commands themselves, or only platform support (design assumes both, each with step-up).
-2. Whether `lock_screen` should be single-person for restaurant managers (fast loss response) and two-person only for platform staff.
-3. Signing key custody and rotation schedule; whether devices get a per-device keypair instead of the shared HMAC key before wide rollout.
-4. Delivery transport (heartbeat piggyback vs push) and the native-app work for each command.
-5. Separate device credential for heartbeat and acknowledgement. Today the heartbeat is authenticated by the staff POS session bound to the device id; an unattended device with no employee unlocked cannot report. A device-level credential (issued at registration, stored hashed, revocable) should replace this before commands are enabled.
+1. Whether restaurant owners may request commands themselves; today only platform administrators have routes.
+2. Whether `lock_screen` should be single-person for restaurant managers.
+3. Which KMS or secrets service holds the signing key, and its rotation schedule; per-device keypairs versus a shared HMAC key.
+4. Native-app work: enrolment screen, credential storage in the platform keystore, polling and executing each command, and replay protection on the device (remember executed command ids until expiry).
+5. When to retire the employee-session heartbeat route.
+6. Whether the platform notice rule (all devices of a restaurant offline) is the right definition of a serious incident.

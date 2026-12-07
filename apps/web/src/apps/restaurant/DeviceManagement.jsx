@@ -9,6 +9,7 @@ export default function DeviceManagement({ apiOnline, token, restaurantId, canMa
   const [form, setForm] = useState({});
   const [message, setMessage] = useState({ ok: "", error: "" });
   const [version, setVersion] = useState(0);
+  const [enrolment, setEnrolment] = useState(null);
   const base = `/api/restaurants/${restaurantId}/pos/devices`;
 
   useEffect(() => {
@@ -27,13 +28,19 @@ export default function DeviceManagement({ apiOnline, token, restaurantId, canMa
       setMessage({ ok: `${d.name} updated.`, error: "" }); setEditing(null); setVersion((v) => v + 1);
     } catch (e) { setMessage({ ok: "", error: e.message || "Could not save." }); }
   }
+  async function enrol(d) {
+    try {
+      const out = await api(`${base}/${d.id}/enrolment-code`, { method: "POST", token, body: {} });
+      setEnrolment({ name: d.name, code: out.code, expiresAt: out.expiresAt }); setMessage({ ok: "", error: "" });
+    } catch (e) { setMessage({ ok: "", error: e.message || "Could not create a code." }); }
+  }
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
   const data = state.data;
 
   return (
     <div className="mt-5" id="device-management" data-testid="device-management">
       <h4 className="font-semibold text-ink">Device management</h4>
-      <p className="mt-1 text-sm text-slate-500">Registers, kitchen screens and kiosks for this restaurant. Connection is worked out by the server from each device's last check-in: online within 3 minutes, delayed within 15, offline after that.</p>
+      <p className="mt-1 text-sm text-slate-500">Registers, kitchen screens and kiosks for this restaurant. Connection is worked out by the server from each device's last check-in: online within 3 minutes, delayed until 5 minutes, offline after that.</p>
       {state.loading ? <p className="mt-3 text-sm text-slate-500">Loading...</p> : null}
       {state.error ? <div className="error-box mt-3" role="alert">{state.error}</div> : null}
       {message.ok ? <p role="status" className="mt-3 text-sm text-emerald-700">{message.ok}</p> : null}
@@ -54,10 +61,16 @@ export default function DeviceManagement({ apiOnline, token, restaurantId, canMa
                     <td>{d.printerStatus ? d.printerStatus.replace(/_/g, " ") : "—"}</td>
                     <td data-state={d.connectivity}>{connectivityLabel(d.connectivity)}</td>
                     <td>{lastSeenText(d.lastHeartbeatAt || d.lastSeenAt)}</td>
-                    {canManage ? <td><button type="button" className="button-muted" onClick={() => startEdit(d)}>Assign</button></td> : null}
+                    {canManage ? <td className="whitespace-nowrap"><button type="button" className="button-muted" onClick={() => startEdit(d)}>Assign</button> <button type="button" className="button-muted" onClick={() => enrol(d)}>Enrol</button></td> : null}
                   </tr>))}
               </tbody></table>
             </div>)}
+          {enrolment ? (
+            <div className="panel mt-3 text-sm" role="status" data-testid="enrolment-code">
+              <p>Enter this code on {enrolment.name} within 15 minutes. It works once and will not be shown again.</p>
+              <p className="mt-2 font-mono text-lg">{enrolment.code}</p>
+              <button type="button" className="button-muted mt-2" onClick={() => setEnrolment(null)}>Hide</button>
+            </div>) : null}
           {editing ? (
             <form className="panel mt-3 grid gap-3 md:grid-cols-2" onSubmit={(e) => { e.preventDefault(); save(data.devices.find((x) => x.id === editing)); }}>
               <label className="text-sm font-semibold">Location ID<input value={form.locationId} onChange={set("locationId")} className="mt-1 block w-full rounded border px-2 py-2" /></label>
