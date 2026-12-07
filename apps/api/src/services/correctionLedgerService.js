@@ -137,6 +137,21 @@ export async function appendCorrection(tx, input) {
   return { entry, replayed: false };
 }
 
+// A provider refund moves from pending to a final state later (response, webhook or sweep). The ledger row
+// follows: PROCESSING becomes COMPLETED or FAILED, once. Never throws; a failed sync is logged and the
+// reconciliation report shows any refund whose ledger row is still PROCESSING.
+export async function settleCorrectionForRefund(client, refundId, refundStatus) {
+  const status = refundStatus === "SUCCEEDED" ? "COMPLETED" : ["FAILED", "CANCELED"].includes(refundStatus) ? "FAILED" : null;
+  if (!status || !refundId) return 0;
+  try {
+    const result = await client.financialCorrectionEntry.updateMany({ where: { refundId, status: "PROCESSING" }, data: { status, completedAt: new Date() } });
+    return result.count;
+  } catch (error) {
+    console.error("Correction ledger status sync failed", error?.message || error);
+    return 0;
+  }
+}
+
 // Corrections that reduce what was collected, summed for one payment (positive cents).
 export async function reducedCentsForPayment(tx, orderPaymentId) {
   const rows = await tx.financialCorrectionEntry.findMany({

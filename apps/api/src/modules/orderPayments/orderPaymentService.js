@@ -1,6 +1,10 @@
 import crypto from "node:crypto";
 import { prisma } from "../../config/prisma.js";
 import { recordAudit } from "../../services/auditService.js";
+import { appendCorrection, settleCorrectionForRefund } from "../../services/correctionLedgerService.js";
+import { authorizeCorrection, consumeApprovals } from "../../services/correctionAuthorizationService.js";
+import { notifyCorrectionEvents } from "../../services/correctionNotificationService.js";
+import { providerActionFor } from "../../services/processorCorrectionRules.js";
 import { redeemCouponOnce } from "../../services/couponRedemption.js";
 import { notifyNewOrderAlert, notifyOrderConfirmation } from "../../services/notificationService.js";
 import { buildReceiptPayload, customerTrackingUrls, findOrderForTracking, hashToken, issueOrderTrackingToken, limitedTrackingOrder, receiptOrderInclude, trackingExpiresAt } from "../../services/orderWorkflowService.js";
@@ -987,15 +991,18 @@ async function submitRefundToStripe({ refund, payment, merchant, reason }) {
       throw refundError("The refund outcome is not confirmed yet. Retry the same request to confirm it.", 503, "REFUND_OUTCOME_UNKNOWN");
     }
     await prisma.restaurantRefund.updateMany({ where: { id: refund.id, providerRefundId: null }, data: { status: "FAILED" } });
+    await settleCorrectionForRefund(prisma, refund.id, "FAILED");
     throw error;
   }
-  return prisma.restaurantRefund.update({
+  const submitted = await prisma.restaurantRefund.update({
     where: { id: refund.id },
     data: {
       providerRefundId: providerRefund.id,
       ...refundStatusFromProvider(providerRefund.status)
     }
   });
+  await settleCorrectionForRefund(prisma, submitted.id, submitted.status);
+  return submitted;
 }
 
 function isDefiniteStripeRejection(error) {
@@ -1044,7 +1051,7 @@ function refundStatusFromProvider(providerStatus) {
   return { status: "PENDING", processedAt: null };
 }
 
-export async function refundOrderPayment({ orderId, amountCents, reason, user, idempotencyKey }) {
+export async function refundOrderPayment({ orderId, amountCents, reason, user, idempotencyKey, reasonCode = null, approvalIds = [] }) {
   const normalizedKey = normalizeRefundIdempotencyKey(idempotencyKey);
   const payment = await prisma.restaurantOrderPayment.findUnique({ where: { orderId }, include: { order: true, restaurant: true } });
   if (!payment) {
@@ -1085,7 +1092,9 @@ export async function refundOrderPayment({ orderId, amountCents, reason, user, i
   if (!merchant?.stripeAccountId) throw refundError("Restaurant payment account is unavailable for refunds.", 409, "REFUND_MERCHANT_UNAVAILABLE");
   assertStripeConnectConfigured();
 
+  if (!reasonCode) throw refundError("Choose a reason code for this refund.", 400, "REFUND_REASON_CODE_REQUIRED");
   let reservation;
+  let pendingNotify = null;
   try {
     // Lock the payment row so concurrent refunds see each other's reservations and can never
     // exceed the captured amount.
@@ -1098,14 +1107,24 @@ export async function refundOrderPayment({ orderId, amountCents, reason, user, i
         where: { orderPaymentId: payment.id, status: { in: ["PENDING", "SUCCEEDED"] } },
         _sum: { amountCents: true }
       });
-      const remainingCents = payment.totalCents - (reserved._sum.amountCents || 0);
+      const refundedBeforeCents = reserved._sum.amountCents || 0;
+      const remainingCents = payment.totalCents - refundedBeforeCents;
       // Over-balance requests are rejected rather than silently reduced, so a retry of the same
       // request always matches the stored refund amount.
       const refundCents = requestedCents ?? remainingCents;
       if (remainingCents <= 0 || refundCents > remainingCents) {
         throw refundError("Refund amount exceeds the refundable balance remaining.", 409, "REFUND_EXCEEDS_REMAINING");
       }
-      return tx.restaurantRefund.create({
+      // Provider rule (documented Stripe behaviour): a captured payment is refunded; anything else is refused here.
+      const providerAction = providerActionFor({ provider: "STRIPE_CONNECT", kind: refundCents === payment.totalCents && refundedBeforeCents === 0 ? "REFUND_FULL" : "REFUND_PARTIAL", amountCents: refundCents, state: { stripeStatus: "succeeded", capturedCents: payment.totalCents, alreadyReducedCents: refundedBeforeCents } });
+      if (!providerAction.supported) throw refundError(providerAction.reason, 409, "REFUND_PROVIDER_ACTION_UNSUPPORTED");
+      const now = new Date();
+      const ledgerKind = refundCents === payment.totalCents && refundedBeforeCents === 0 ? "REFUND_FULL" : "REFUND_PARTIAL";
+      const authz = await authorizeCorrection({
+        tx, restaurantId: payment.restaurantId, locationId: payment.order?.locationId || null, user, kind: ledgerKind, amountCents: refundCents,
+        orderPaymentId: payment.id, orderId: payment.orderId, original: { capturedAt: payment.paidAt || payment.createdAt }, approvalIds, now, reasonCode, reasonCodeErrorCode: "REFUND_REASON_CODE_INVALID"
+      });
+      const created = await tx.restaurantRefund.create({
         data: {
           restaurantId: payment.restaurantId,
           orderPaymentId: payment.id,
@@ -1117,7 +1136,23 @@ export async function refundOrderPayment({ orderId, amountCents, reason, user, i
           requestedByUserId: user?.id
         }
       });
+      const share = (whole) => !payment.totalCents ? 0 : Math.round((whole * (refundedBeforeCents + refundCents)) / payment.totalCents) - Math.round((whole * refundedBeforeCents) / payment.totalCents);
+      const appended = await appendCorrection(tx, {
+        restaurantId: payment.restaurantId, locationId: payment.order?.locationId || null, kind: ledgerKind, orderId: payment.orderId, orderPaymentId: payment.id,
+        refundId: created.id, provider: "STRIPE_CONNECT", idempotencyKey: keyHash, request: { orderPaymentId: payment.id, kind: ledgerKind, amountCents: refundCents },
+        reasonCode, reasonNote: reason || null, amountCents: -refundCents, taxDeltaCents: -share(payment.taxCents || 0),
+        tipDeltaCents: -share((payment.restaurantTipCents || 0) + (payment.driverTipCents || 0)),
+        before: { status: payment.status, totalCents: payment.totalCents, refundedCents: refundedBeforeCents },
+        after: { totalCents: payment.totalCents, refundedCents: refundedBeforeCents + refundCents },
+        tender: "CARD", refundTender: "CARD", status: "PROCESSING", policyVersion: authz.policy.version, policySnapshot: { notify: authz.notify },
+        approvalIds: authz.approvalRows.map((r) => r.id), businessDate: authz.businessDate, postedBusinessDate: authz.postedBusinessDate,
+        periodClosedAtCreate: authz.periodClosedAtCreate, actorRole: user?.role || null, createdByUserId: user?.id || null, now
+      });
+      await consumeApprovals(tx, authz.approvalRows, appended.entry.id);
+      pendingNotify = { restaurantId: payment.restaurantId, kind: ledgerKind, amountCents: refundCents, actorUserId: user?.id, orderNumber: payment.order?.orderNumber, events: authz.notify, correctionId: appended.entry.id, reasonCode, approverIds: authz.approvalRows.map((r) => r.approverUserId) };
+      return created;
     });
+    if (pendingNotify) await notifyCorrectionEvents(pendingNotify);
   } catch (error) {
     if (!isUniqueConflictOn(error, "idempotencyKey")) throw error;
     return replay(await prisma.restaurantRefund.findUnique({ where: { idempotencyKey: keyHash } }));
@@ -1254,10 +1289,11 @@ async function applyStripeConnectEvent({ eventType, object, accountObject, accou
     // disagreed with the provider (L-20). Mirror it instead. This records only what the provider has
     // already done; it never moves money.
     if (!restaurantRefund) return { received: true, ...(await mirrorProviderRefund({ payment, object })) };
-    await prisma.restaurantRefund.update({
+    const updatedRefund = await prisma.restaurantRefund.update({
       where: { id: restaurantRefund.id },
       data: { providerRefundId: restaurantRefund.providerRefundId || object.id, ...refundStatusFromProvider(object.status) }
     });
+    await settleCorrectionForRefund(prisma, updatedRefund.id, updatedRefund.status);
     return { received: true, refundUpdated: true };
   }
   if (eventType === "charge.refunded") {

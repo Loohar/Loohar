@@ -133,11 +133,8 @@ export async function refundCashPayment({
     const ledgerKind = correctionKind === "VOID_ENTERED_IN_ERROR" ? "VOID" : amountCents === payment.totalCents && refundedBeforeCents === 0 ? "REFUND_FULL" : "REFUND_PARTIAL";
     const authz = await authorizeCorrection({
       tx, restaurantId, locationId, user, kind: ledgerKind, amountCents, orderPaymentId: payment.id, orderId: order.id,
-      original: { capturedAt: payment.paidAt || payment.createdAt }, approvalIds, now, shiftClosedAt: null
+      original: { capturedAt: payment.paidAt || payment.createdAt }, approvalIds, now, shiftClosedAt: null, reasonCode, reasonCodeErrorCode: "POS_CORRECTION_REASON_CODE_INVALID"
     });
-    if (!authz.policy.reasonCodes.includes(reasonCode)) {
-      throw httpError("That reason code is not on this restaurant's list.", 400, { code: "POS_CORRECTION_REASON_CODE_INVALID", reasonCodes: authz.policy.reasonCodes });
-    }
     const refundedAfterCents = refundedBeforeCents + amountCents;
     const fullyRefunded = refundedAfterCents === payment.totalCents;
     const taxShareCents = refundTaxShareCents({ taxCents: payment.taxCents, totalCents: payment.totalCents, refundedBeforeCents, refundCents: amountCents });

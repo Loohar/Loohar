@@ -56,8 +56,11 @@ export async function createApproval({ restaurantId, approver, request, requeste
 }
 
 // Runs inside the caller's transaction. Returns what the writer needs, or throws a 403 with the reason.
-export async function authorizeCorrection({ tx, restaurantId, locationId, user, kind, amountCents, orderPaymentId, orderId, original, approvalIds = [], now = new Date(), shiftClosedAt = null }) {
+export async function authorizeCorrection({ tx, restaurantId, locationId, user, kind, amountCents, orderPaymentId, orderId, original, approvalIds = [], now = new Date(), shiftClosedAt = null, reasonCode = null, reasonCodeErrorCode = "CORRECTION_REASON_CODE_INVALID" }) {
   const policy = await loadPolicy(tx, restaurantId, now);
+  if (reasonCode !== null && !policy.reasonCodes.includes(reasonCode)) {
+    throw httpError("That reason code is not on this restaurant's list.", 400, { code: reasonCodeErrorCode, publicDetails: { reasonCodes: policy.reasonCodes } });
+  }
   const timeZone = await resolveTimeZone(tx, restaurantId, locationId);
   const businessDate = businessDateFor(original.capturedAt ? new Date(original.capturedAt) : now, timeZone);
   const dayClose = await dayCloseFor(tx, { restaurantId, locationId, businessDate });

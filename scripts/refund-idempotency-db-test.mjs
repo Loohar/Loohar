@@ -66,7 +66,8 @@ const merchant = await prisma.restaurantMerchantAccount.create({
   data: { restaurantId: restaurant.id, provider: "STRIPE_CONNECT", status: "ENABLED", stripeAccountId: `acct_${runId}`, stripeChargesEnabled: true }
 });
 const customer = await prisma.customer.create({ data: { restaurantId: restaurant.id, name: "Refund Tester", email: `refund-${runId}@example.test` } });
-const owner = { id: null, role: "RESTAURANT_OWNER", restaurantId: restaurant.id };
+const ownerRow = await prisma.user.create({ data: { email: `owner-${runId}@example.test`, passwordHash: "x", name: "Owner", role: "RESTAURANT_OWNER", restaurantId: restaurant.id } });
+const owner = { id: ownerRow.id, role: "RESTAURANT_OWNER", restaurantId: restaurant.id };
 const outsider = { id: null, role: "RESTAURANT_OWNER", restaurantId: otherRestaurant.id };
 
 let orderCounter = 0;
@@ -101,15 +102,15 @@ test("refunds require an idempotency key and a paid payment", async () => {
   const order = await paidOrder();
   assert.equal((await outcome(refundOrderPayment({ orderId: order.id, user: owner }))).code, "REFUND_IDEMPOTENCY_KEY_REQUIRED");
   const unpaid = await paidOrder({ status: "REQUIRES_PAYMENT_METHOD" });
-  assert.equal((await outcome(refundOrderPayment({ orderId: unpaid.id, user: owner, idempotencyKey: key("unpaid") }))).code, "REFUND_PAYMENT_NOT_REFUNDABLE");
+  assert.equal((await outcome(refundOrderPayment({ orderId: unpaid.id, user: owner, reasonCode: "CUSTOMER_COMPLAINT", idempotencyKey: key("unpaid") }))).code, "REFUND_PAYMENT_NOT_REFUNDABLE");
   assert.equal((await refundsFor(unpaid.id)).length, 0);
 });
 
 test("a refund runs on the restaurant's connected account and replays by key", async () => {
   const order = await paidOrder();
   const createsBefore = stripe.creates;
-  const first = await refundOrderPayment({ orderId: order.id, user: owner, idempotencyKey: key("full") });
-  const replay = await refundOrderPayment({ orderId: order.id, user: owner, idempotencyKey: key("full") });
+  const first = await refundOrderPayment({ orderId: order.id, user: owner, reasonCode: "CUSTOMER_COMPLAINT", idempotencyKey: key("full") });
+  const replay = await refundOrderPayment({ orderId: order.id, user: owner, reasonCode: "CUSTOMER_COMPLAINT", idempotencyKey: key("full") });
   assert.equal(first.status, "SUCCEEDED");
   assert.equal(first.amountCents, 1000);
   assert.equal(replay.id, first.id);
@@ -120,14 +121,14 @@ test("a refund runs on the restaurant's connected account and replays by key", a
 
 test("partial refunds are capped at the remaining balance", async () => {
   const order = await paidOrder({ totalCents: 1000 });
-  await refundOrderPayment({ orderId: order.id, user: owner, amountCents: 400, idempotencyKey: key("p1") });
-  await refundOrderPayment({ orderId: order.id, user: owner, amountCents: 400, idempotencyKey: key("p2") });
-  const overBalance = await outcome(refundOrderPayment({ orderId: order.id, user: owner, amountCents: 500, idempotencyKey: key("p3") }));
+  await refundOrderPayment({ orderId: order.id, user: owner, reasonCode: "CUSTOMER_COMPLAINT", amountCents: 400, idempotencyKey: key("p1") });
+  await refundOrderPayment({ orderId: order.id, user: owner, reasonCode: "CUSTOMER_COMPLAINT", amountCents: 400, idempotencyKey: key("p2") });
+  const overBalance = await outcome(refundOrderPayment({ orderId: order.id, user: owner, reasonCode: "CUSTOMER_COMPLAINT", amountCents: 500, idempotencyKey: key("p3") }));
   assert.equal(overBalance.code, "REFUND_EXCEEDS_REMAINING", "over-balance requests are rejected, not silently reduced");
-  const remainder = await refundOrderPayment({ orderId: order.id, user: owner, amountCents: 200, idempotencyKey: key("p3b") });
+  const remainder = await refundOrderPayment({ orderId: order.id, user: owner, reasonCode: "CUSTOMER_COMPLAINT", amountCents: 200, idempotencyKey: key("p3b") });
   assert.equal(remainder.amountCents, 200);
-  assert.equal((await refundOrderPayment({ orderId: order.id, user: owner, amountCents: 200, idempotencyKey: key("p3b") })).id, remainder.id, "retrying the same request replays");
-  const exhausted = await outcome(refundOrderPayment({ orderId: order.id, user: owner, amountCents: 1, idempotencyKey: key("p4") }));
+  assert.equal((await refundOrderPayment({ orderId: order.id, user: owner, reasonCode: "CUSTOMER_COMPLAINT", amountCents: 200, idempotencyKey: key("p3b") })).id, remainder.id, "retrying the same request replays");
+  const exhausted = await outcome(refundOrderPayment({ orderId: order.id, user: owner, reasonCode: "CUSTOMER_COMPLAINT", amountCents: 1, idempotencyKey: key("p4") }));
   assert.equal(exhausted.code, "REFUND_EXCEEDS_REMAINING");
   const total = (await refundsFor(order.id)).reduce((sum, refund) => sum + refund.amountCents, 0);
   assert.equal(total, 1000);
@@ -135,7 +136,7 @@ test("partial refunds are capped at the remaining balance", async () => {
 
 test("concurrent full refunds with different keys never exceed the payment", async () => {
   const order = await paidOrder({ totalCents: 1000 });
-  const results = await Promise.all(Array.from({ length: 6 }, (_, index) => outcome(refundOrderPayment({ orderId: order.id, user: owner, idempotencyKey: key(`race${index}`) }))));
+  const results = await Promise.all(Array.from({ length: 6 }, (_, index) => outcome(refundOrderPayment({ orderId: order.id, user: owner, reasonCode: "CUSTOMER_COMPLAINT", idempotencyKey: key(`race${index}`) }))));
   const succeeded = results.filter((result) => result.ok);
   assert.equal(succeeded.length, 1, JSON.stringify(results.map((result) => result.code || "ok")));
   assert.ok(results.filter((result) => !result.ok).every((result) => result.code === "REFUND_EXCEEDS_REMAINING"));
@@ -146,7 +147,7 @@ test("concurrent full refunds with different keys never exceed the payment", asy
 test("concurrent submissions with the same key create one refund", async () => {
   const order = await paidOrder();
   const createsBefore = stripe.creates;
-  const results = await Promise.all(Array.from({ length: 5 }, () => outcome(refundOrderPayment({ orderId: order.id, user: owner, idempotencyKey: key("same") }))));
+  const results = await Promise.all(Array.from({ length: 5 }, () => outcome(refundOrderPayment({ orderId: order.id, user: owner, reasonCode: "CUSTOMER_COMPLAINT", idempotencyKey: key("same") }))));
   assert.ok(results.every((result) => result.ok || result.code === "REFUND_IN_PROGRESS"), JSON.stringify(results.map((result) => result.code || "ok")));
   assert.equal((await refundsFor(order.id)).length, 1);
   assert.equal(stripe.creates - createsBefore, 1);
@@ -154,8 +155,8 @@ test("concurrent submissions with the same key create one refund", async () => {
 
 test("reusing a key for a different amount is rejected", async () => {
   const order = await paidOrder();
-  await refundOrderPayment({ orderId: order.id, user: owner, amountCents: 300, idempotencyKey: key("reuse") });
-  const reused = await outcome(refundOrderPayment({ orderId: order.id, user: owner, amountCents: 700, idempotencyKey: key("reuse") }));
+  await refundOrderPayment({ orderId: order.id, user: owner, reasonCode: "CUSTOMER_COMPLAINT", amountCents: 300, idempotencyKey: key("reuse") });
+  const reused = await outcome(refundOrderPayment({ orderId: order.id, user: owner, reasonCode: "CUSTOMER_COMPLAINT", amountCents: 700, idempotencyKey: key("reuse") }));
   assert.equal(reused.code, "REFUND_IDEMPOTENCY_KEY_REUSED");
   assert.equal((await refundsFor(order.id)).length, 1);
 });
@@ -170,12 +171,12 @@ test("another restaurant cannot refund the order", async () => {
 test("a failed provider refund releases the reserved balance", async () => {
   const order = await paidOrder({ totalCents: 1000 });
   stripe.failAccounts.add(merchant.stripeAccountId);
-  const failed = await outcome(refundOrderPayment({ orderId: order.id, user: owner, idempotencyKey: key("fail") }));
+  const failed = await outcome(refundOrderPayment({ orderId: order.id, user: owner, reasonCode: "CUSTOMER_COMPLAINT", idempotencyKey: key("fail") }));
   stripe.failAccounts.delete(merchant.stripeAccountId);
   assert.equal(failed.ok, false);
   const [row] = await refundsFor(order.id);
   assert.equal(row.status, "FAILED");
-  const retry = await refundOrderPayment({ orderId: order.id, user: owner, idempotencyKey: key("fail-retry") });
+  const retry = await refundOrderPayment({ orderId: order.id, user: owner, reasonCode: "CUSTOMER_COMPLAINT", idempotencyKey: key("fail-retry") });
   assert.equal(retry.amountCents, 1000);
   assert.equal(retry.status, "SUCCEEDED");
 });
@@ -184,13 +185,13 @@ test("an unconfirmed provider outcome keeps the balance reserved and a same-key 
   const order = await paidOrder({ totalCents: 1000 });
   const createsBefore = stripe.creates;
   stripe.dropResponseOnce = true;
-  const first = await outcome(refundOrderPayment({ orderId: order.id, user: owner, amountCents: 600, idempotencyKey: key("timeout") }));
+  const first = await outcome(refundOrderPayment({ orderId: order.id, user: owner, reasonCode: "CUSTOMER_COMPLAINT", amountCents: 600, idempotencyKey: key("timeout") }));
   assert.equal(first.code, "REFUND_OUTCOME_UNKNOWN");
   const [pending] = await refundsFor(order.id);
   assert.equal(pending.status, "PENDING");
-  const other = await outcome(refundOrderPayment({ orderId: order.id, user: owner, amountCents: 600, idempotencyKey: key("timeout-other-key") }));
+  const other = await outcome(refundOrderPayment({ orderId: order.id, user: owner, reasonCode: "CUSTOMER_COMPLAINT", amountCents: 600, idempotencyKey: key("timeout-other-key") }));
   assert.equal(other.code, "REFUND_EXCEEDS_REMAINING", "unconfirmed refund still holds its balance");
-  const confirmed = await refundOrderPayment({ orderId: order.id, user: owner, amountCents: 600, idempotencyKey: key("timeout") });
+  const confirmed = await refundOrderPayment({ orderId: order.id, user: owner, reasonCode: "CUSTOMER_COMPLAINT", amountCents: 600, idempotencyKey: key("timeout") });
   assert.equal(confirmed.id, pending.id);
   assert.equal(confirmed.status, "SUCCEEDED");
   assert.equal(stripe.creates - createsBefore, 1, "Stripe refund created exactly once");
@@ -199,6 +200,45 @@ test("an unconfirmed provider outcome keeps the balance reserved and a same-key 
 test("payments not collected through Stripe Connect cannot be refunded here", async () => {
   const order = await paidOrder();
   await prisma.restaurantOrderPayment.update({ where: { orderId: order.id }, data: { provider: "MANUAL" } });
-  const result = await outcome(refundOrderPayment({ orderId: order.id, user: owner, idempotencyKey: key("manual") }));
+  const result = await outcome(refundOrderPayment({ orderId: order.id, user: owner, reasonCode: "CUSTOMER_COMPLAINT", idempotencyKey: key("manual") }));
   assert.equal(result.code, "REFUND_PAYMENT_NOT_REFUNDABLE");
+});
+
+test("a card refund writes a ledger entry that follows the provider outcome; a failure releases it", async () => {
+  const order = await paidOrder();
+  const refund = await refundOrderPayment({ orderId: order.id, user: owner, reasonCode: "CUSTOMER_COMPLAINT", reason: "Cold food", idempotencyKey: key("ledger-ok") });
+  const entry = await prisma.financialCorrectionEntry.findFirst({ where: { refundId: refund.id } });
+  assert.deepEqual([entry.kind, entry.amountCents, entry.tender, entry.refundTender, entry.status, entry.provider], ["REFUND_FULL", -1000, "CARD", "CARD", "COMPLETED", "STRIPE_CONNECT"]);
+  const failing = await paidOrder();
+  stripe.failAccounts.add(merchant.stripeAccountId);
+  const failed = await outcome(refundOrderPayment({ orderId: failing.id, user: owner, reasonCode: "CUSTOMER_COMPLAINT", idempotencyKey: key("ledger-fail") }));
+  stripe.failAccounts.delete(merchant.stripeAccountId);
+  assert.equal(failed.ok, false);
+  const failedEntry = await prisma.financialCorrectionEntry.findFirst({ where: { orderPaymentId: (await prisma.restaurantOrderPayment.findUnique({ where: { orderId: failing.id } })).id } });
+  assert.equal(failedEntry.status, "FAILED", "a rejected provider refund does not count against the payment");
+  const again = await refundOrderPayment({ orderId: failing.id, user: owner, reasonCode: "CUSTOMER_COMPLAINT", idempotencyKey: key("ledger-fail-2") });
+  assert.equal(again.status, "SUCCEEDED");
+});
+
+test("card refunds need a reason code, a manager or owner role, and approval above $50", async () => {
+  const order = await paidOrder({ totalCents: 9000 });
+  assert.equal((await outcome(refundOrderPayment({ orderId: order.id, user: owner, idempotencyKey: key("nocode") }))).code, "REFUND_REASON_CODE_REQUIRED");
+  assert.equal((await outcome(refundOrderPayment({ orderId: order.id, user: owner, reasonCode: "NOPE", idempotencyKey: key("badcode") }))).code, "REFUND_REASON_CODE_INVALID");
+  const platform = { id: ownerRow.id, role: "SUPER_ADMIN", restaurantId: null };
+  assert.equal((await outcome(refundOrderPayment({ orderId: order.id, user: platform, reasonCode: "CUSTOMER_COMPLAINT", idempotencyKey: key("platform") }))).code, "CORRECTION_DENIED");
+  const manager = await prisma.user.create({ data: { email: `mgr-${runId}@example.test`, passwordHash: "x", name: "Mgr", role: "RESTAURANT_MANAGER", restaurantId: restaurant.id } });
+  const mgr = { id: manager.id, role: "RESTAURANT_MANAGER", restaurantId: restaurant.id };
+  const needs = await outcome(refundOrderPayment({ orderId: order.id, user: mgr, reasonCode: "CUSTOMER_COMPLAINT", idempotencyKey: key("over50") }));
+  assert.equal(needs.code, "CORRECTION_APPROVAL_REQUIRED");
+  assert.equal((await refundsFor(order.id)).length, 0, "nothing reserved while approval is missing");
+  const { approveCorrectionRequest } = await import("../apps/api/src/services/correctionAuthorizationService.js");
+  const stepUpOwner = { ...owner, sessionMfaVerifiedAt: new Date() };
+  const approval = await approveCorrectionRequest({ restaurantId: restaurant.id, user: stepUpOwner, orderId: order.id, kind: "REFUND_FULL", amountCents: 9000, requestedByUserId: mgr.id });
+  assert.equal(approval.approval.stepUpVerified, true);
+  const ok = await refundOrderPayment({ orderId: order.id, user: mgr, reasonCode: "CUSTOMER_COMPLAINT", approvalIds: [approval.approval.id], idempotencyKey: key("approved") });
+  assert.equal(ok.status, "SUCCEEDED");
+  const used = await prisma.financialCorrectionApproval.findUnique({ where: { id: approval.approval.id } });
+  assert.ok(used.consumedByEntryId);
+  const noStepUp = await approveCorrectionRequest({ restaurantId: restaurant.id, user: owner, orderId: (await paidOrder({ totalCents: 9000 })).id, kind: "REFUND_FULL", amountCents: 9000, requestedByUserId: mgr.id });
+  assert.equal(noStepUp.approval.stepUpVerified, false, "an owner session without a fresh two-step check does not count as step-up");
 });
