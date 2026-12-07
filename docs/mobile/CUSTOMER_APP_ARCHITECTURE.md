@@ -1,8 +1,9 @@
 # Loohar Customer App (com.loohar.customer): architecture
 
-Status: **built and checked at the repository level only**. The web bundle builds for staging and the
-focused tests pass. The app has **not** been compiled with Xcode or Gradle, **not** run on a
-simulator, emulator or device, and **not** submitted to any store. Nothing here is a readiness claim.
+Status: **compiled for iOS Simulator and Android (debug and unsigned release), run on the iOS Simulator
+against staging, and payment authentication exercised against Stripe test mode on staging**. It has
+**not** run on a physical device, **not** been signed, and **not** been submitted to any store. Nothing
+here is a store-readiness claim. Section 5 onward separates what is verified from what is not.
 Base: branch `loohar-staging-rc-1` at `d9772ff`.
 
 ## 1. What already existed
@@ -38,7 +39,7 @@ Tenant isolation is the existing one:
 ## 3. What this change adds
 
 1. **App project** `apps/mobile/customer` (bundle/application id `com.loohar.customer`, display name
-   `Loohar`), cloned from the Restaurant app's generated Capacitor project with identifiers renamed. Same
+   `Loohar Customer`, Loohar mark as icon and splash), cloned from the Restaurant app's generated Capacitor project with identifiers renamed. Same
    plugin set, no extra permissions: Android requests only `INTERNET`; iOS has no usage descriptions.
    Registered as an npm workspace; lockfile updated by hand to match (no `npm install` was run).
 2. **`VITE_NATIVE_APP=customer`**, start path `/discover` (`shared/nativeApp.js`).
@@ -84,48 +85,98 @@ cd apps/mobile/customer/android && ./gradlew assembleDebug
 | Customer authentication | Email and password sign-in and sign-up, refresh tokens, password reset; tokens in Keychain/Keystore. |
 | Order history | `/customer` on `GET /api/customer/me/orders`. |
 
-## 5. Verified (repository level)
+## 5. Account deletion (added 2026-12)
 
-- `node --test scripts/customer-app-test.mjs`: 17 of 17 pass. Covers the route boundary (customer pages
-  allowed; admin, restaurant, POS, driver, kitchen, operator marketing and sign-up pages refused),
-  bundle id in Capacitor, Gradle, MainActivity and every Xcode build configuration, minimal permissions,
-  no production host anywhere in the project, the build script's staging-only rule, tokens moving to the
-  keystore and never to WebView storage, no card fields in checkout, and customer-only sign-up.
-- `node --test scripts/native-app-update-test.mjs`: 14 of 14 pass (existing, unaffected).
-- `vite build` of the web bundle with `VITE_NATIVE_APP=customer` and the staging URLs succeeds; the output
-  contains `loohar-api-staging.onrender.com` and **no** `loohar-api.onrender.com`.
-- `npm --workspace apps/web run lint`: clean.
+Entry points: in the app, Customer > **Delete account**; on the web, `/customer/delete-account` (signed in).
+Both use `POST /api/customer/me/delete-account` with `{ password, confirm: "DELETE" }`.
 
-## 6. Not verified
+- **Identity verification**: the current password, re-entered. Rate limited (5 per 15 min), refused inside a
+  support session, customer role only. A wrong password deletes nothing and is audited. (A fresh emailed code
+  was the alternative; password re-entry was chosen because every customer account has a password and it needs
+  no email delivery.)
+- **Blocked while an order is open** (pending to on-the-way): 409 `ACCOUNT_DELETE_OPEN_ORDERS`.
+- **Erased / anonymised**: user email, name, phone, password hash (replaced by an unusable one), MFA secrets,
+  reset tokens; every linked customer profile (name, email, phone, address, notes, birthday, favourites;
+  unlinked from the user); `deliveryAddress` and `notes` on those orders and the drop-off address on their
+  deliveries. All sessions revoked and `sessionVersion` incremented, so access and refresh tokens stop working
+  on every device. User status becomes `DELETED`.
+- **Retained (retention rule)**: orders, line items, totals, tax, tips, payments, refunds, receipts, the
+  loyalty ledger and the audit trail. Restaurants must keep financial records for tax and accounting, and
+  Stripe keeps its own. They stay linked to the anonymised profile and identify nobody. The user row itself is
+  kept (status `DELETED`, no personal fields) because audit entries reference it. **The retention period is not
+  enforced by code: there is no purge job. The owner must set the period with counsel.**
+- **Not covered**: guest orders and guest profiles that merely share the email are not linked to the account and
+  are untouched. Registration does not verify the email, so email match is not proof of ownership. Guests ask
+  the restaurant. Any Supabase auth mirror of the account (see `supabaseAuthService.js`) is not deleted by
+  this code; whether one exists for customers is unverified.
+- **Audit**: `customer.account_deleted` (counts and method only, no personal data) and
+  `customer.account_deletion.rejected`.
+- **Migration** `20261211090000_customer_account_deletion`: adds nullable `User.deletedAt` and
+  `Customer.anonymizedAt`. **Written only. It has been applied to a disposable local database for the tests and
+  never to a hosted database.** Staging and production need it applied before the endpoint is deployed.
 
-- No Xcode, Gradle, simulator, emulator or device run. `cap sync` for this app was not run.
-- The Stripe Payment Element inside the iOS WKWebView / Android WebView, including 3-D Secure
-  redirects, is untested. Stripe.js is loaded from `js.stripe.com` at run time, so card entry needs the
-  network (correct for cards) but it is unproven in these WebViews.
-- The new sign-up screen has no browser or UI test; it is covered by source checks only.
-- A signed-in customer session, order history and tracking inside the app have not been exercised
-  against staging.
-- Apple Pay / Google Pay, push notifications, deep links and universal links do not exist.
-- Icons and splash are the Capacitor defaults copied from the other apps (placeholder).
-- Update notices: the customer app is store-distributed, so it has no APK manifest and the in-app
-  update check stays silent for it (unknown package).
-- Cart and the signed-in user's name/email are held by the web layer as in the website; only the two
-  tokens are in the keystore. Order tracking tokens travel in the URL, as on the web.
+## 6. Verified
 
-## 7. Decisions and blockers for the owner
+Commands and results from this branch (head recorded in the report).
 
-1. **Store identity.** Display name `Loohar` is a placeholder (the operator apps are "Loohar POS" etc.).
-   Confirm the consumer name, icon, and privacy and support URLs.
-2. **Apple Developer and Google Play accounts**, signing team, upload keystore; app records for
-   `com.loohar.customer`. Owner steps, as in NATIVE_APPS.md section 9.
-3. **Production.** `ALLOW_NATIVE_APP_ORIGINS=true` is not set on the production API, and the build script
-   refuses production for this app until `LOOHAR_ALLOW_PRODUCTION_CUSTOMER_APP=true`. Both are owner
-   decisions at release.
-4. **Guest checkout in a consumer app.** The API allows guest orders with an emailed/tracked token.
-   Decide whether the store build keeps guest checkout, and whether app-store rules (account deletion,
-   Sign in with Apple if other social logins are ever added) need an in-app account deletion flow. No
-   deletion endpoint exists today.
-5. **Tenant visibility.** `/discover` lists whatever the public API lists. Confirm that is the intended
-   consumer catalogue for a store listing.
-6. **Digital wallets** (Apple Pay needs merchant-domain setup per connected account) are out of scope until
-   decided.
+- `node --test scripts/customer-app-test.mjs`: 20 of 20 pass (route boundary, project identity, name,
+  permissions, staging-only, keystore, no card fields, sign-up, deletion wiring, additive migration, tracking
+  links).
+- `node --test scripts/customer-account-deletion-db-test.mjs` against a disposable local PostgreSQL 16 with all
+  42 migrations applied: 5 of 5 pass (auth/role, wrong or missing password, open order, full deletion including
+  anonymisation, kept financial amounts, other customers untouched, tokens dead on every device, refresh
+  rejected, audit with no personal data, re-registration with the same email).
+- `package-lock.json` regenerated by `npm install` in the worktree with its own `node_modules`: the lockfile
+  diff against the base commit is exactly the new workspace (workspaces list, `apps/mobile/customer`,
+  `node_modules/@loohar/mobile-customer`), and identical to the earlier hand edit.
+- iOS: `xcodebuild ... -sdk iphonesimulator CODE_SIGNING_ALLOWED=NO build`: BUILD SUCCEEDED. Installed on an
+  iPhone 17 simulator (iOS 26.2), launched `com.loohar.customer`; the screen shows "Loohar Discover", "Live
+  discovery API" and "2 results" read from the staging API.
+- Android: `./gradlew assembleDebug assembleRelease`: BUILD SUCCESSFUL. `aapt2 dump badging` on both APKs:
+  package `com.loohar.customer`, label `Loohar Customer`, only the INTERNET permission. The release APK is
+  **unsigned**.
+- Stripe 3-D Secure on STAGING, Stripe test mode: the staging-built customer bundle was loaded in Chromium with
+  the origin `https://localhost` and the native flag (the API's allowed native origin), restaurant
+  `loohar-restaurant`. Added an item with required options, quote (200), create (201), Stripe Payment Element
+  mounted, card `4000002500003155` entered in Stripe's iframe (per docs.stripe.com/testing, "Authenticate unless
+  set up": on-session payments always require authentication). Stripe's 3DS2 challenge frame appeared. Clicking
+  Complete: order status `RECEIVED`, payment `PAID`. Clicking Fail: payment `REQUIRES_PAYMENT_METHOD`, not paid.
+  Three staging test orders were created (one paid, one failed-auth, one unpaid). Card data never touched
+  Loohar code.
+- Privacy and support URLs: https://loohar.com/privacy, /support, /terms and www.loohar.com/privacy all return
+  HTTP 200. **A 200 is not evidence**: the site is a single-page app and a nonsense path also returns 200. Their
+  text comes from `publicPageContent` in `App.jsx`. Before this change the privacy page said legal language
+  "should be reviewed before broad public launch", said nothing about customer accounts, the app, deletion
+  or retention, and the support page addressed restaurant teams only. They did not match the app. This change
+  adds factual cards (customer app support contact `support@loohar.com`, how to delete an account and what is
+  kept, card handling) but they are **not deployed** and are not legal review. No URL was invented.
+- Another bug found: the order "Track order" link is an absolute web URL and would have loaded the website
+  inside the app. In the app it is now rewritten to the in-app path.
+
+## 7. Not verified
+
+- No physical device. No signing, no TestFlight or Play upload.
+- Android: the debug and release APKs compiled and their manifests were inspected, but **neither was run**. The
+  shared emulator already had `com.loohar.customer` (versionCode 303) installed with a different signature, so
+  this build could not be installed without removing someone else's install, and a second emulator cannot start
+  from the same virtual device while the first is not read-only. What was seen running there is not this build.
+- The 3DS test ran in desktop Chromium emulating the app's origin and Capacitor flag, **not** inside iOS
+  WKWebView or Android WebView. Whether the 3DS iframe and any bank redirect behave inside those WebViews is
+  unproven. Apple Pay and Google Pay are not implemented.
+- The sign-up screen, delete-account screen and sign-in were not driven through a real UI on a device or
+  simulator. The deletion API is tested end to end at HTTP level only; the screen is covered by source checks.
+- The deletion migration has not been applied to staging or production, and the staging API does not yet have
+  the endpoint, so the in-app deletion button would fail against the current staging deployment.
+- Retention period, legal text, Supabase auth mirror, guest-record erasure process.
+- The staging restaurant `khaja-ghar` cannot take orders (quote returns `ORDER_TAX_CONFIGURATION_REQUIRED`).
+
+## 8. Decisions and blockers for the owner
+
+1. Apply the migration to staging and deploy the API change before a staging build can use deletion.
+2. Set the financial-record retention period and review the privacy and terms wording with counsel; deploy the
+   web text.
+3. Apple Developer and Google Play accounts, signing, upload keystore, app records for `com.loohar.customer`.
+4. Production: `ALLOW_NATIVE_APP_ORIGINS=true` on the production API, and
+   `LOOHAR_ALLOW_PRODUCTION_CUSTOMER_APP=true` for the build, are owner decisions at release.
+5. Guest checkout stays available; confirm that is intended for the store listing.
+6. Digital wallets are out of scope until decided.
