@@ -10,7 +10,7 @@ import { recordHeartbeat, withConnection } from "../services/deviceFleetService.
 const router = express.Router();
 const limited = (limit, windowMs, key) => rateLimit({
   windowMs, limit, standardHeaders: true, legacyHeaders: false,
-  ...(key ? { keyGenerator: key, validate: { keyGeneratorIpFallback: false } } : {}),
+  ...(key ? { keyGenerator: key } : {}),
   message: { error: "Too many requests. Please wait.", code: "RATE_LIMITED" }
 });
 const byCredential = (req) => `dev:${String(req.get("x-loohar-device-credential") || "").slice(0, 40) || req.ip}`;

@@ -113,7 +113,6 @@ const heartbeatLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   keyGenerator: (req) => `hb:${req.resolvedRestaurantId || "none"}:${req.get("x-loohar-device-id") || "none"}`,
-  validate: { keyGeneratorIpFallback: false },
   message: { error: "Heartbeats are arriving too quickly.", code: "RATE_LIMITED" }
 });
 

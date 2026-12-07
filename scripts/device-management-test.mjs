@@ -370,3 +370,28 @@ test("scheduler is off by default and platform address is configurable", () => {
   stopDeviceAlertScheduler();
   assert.match(noticeText({ kind: "device.offline", level: "offline", name: "Front" }).subject, /Critical/);
 });
+
+test("device agent routes refuse requests without a valid credential and rate-limit heartbeats", async () => {
+  const express = (await import("express")).default;
+  const { default: agent } = await import("../apps/api/src/routes/deviceAgent.js");
+  const app = express();
+  app.use(express.json());
+  app.use("/api/device", agent);
+  const server = app.listen(0);
+  try {
+    const base = `http://127.0.0.1:${server.address().port}/api/device`;
+    const hb = (headers = {}) => fetch(`${base}/heartbeat`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: "{}" });
+    const none = await hb();
+    assert.equal(none.status, 401);
+    assert.equal((await none.json()).code, "DEVICE_CREDENTIAL_INVALID");
+    assert.equal((await hb({ "x-loohar-device-credential": "ldc_garbage" })).status, 401);
+    // an employee POS session header is not a device credential
+    assert.equal((await hb({ "x-loohar-pos-session": "token", "x-loohar-device-id": "dA1" })).status, 401);
+    assert.equal((await (await fetch(`${base}/commands`)).status), 401);
+    assert.equal((await fetch(`${base}/commands/x/ack`, { method: "POST" })).status, 401);
+    assert.equal((await fetch(`${base}/enrol`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code: "nope" }) })).status, 400);
+    const statuses = [];
+    for (let i = 0; i < 8; i++) statuses.push((await hb({ "x-loohar-device-credential": "ldc_ratelimit" })).status);
+    assert.ok(statuses.includes(429), `expected a 429 in ${statuses}`);
+  } finally { server.close(); }
+});
