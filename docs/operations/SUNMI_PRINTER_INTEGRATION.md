@@ -94,3 +94,50 @@ Status of each result starts at "unverified until tested on the device".
 5. Where routing configuration is stored (extend `settingsJson` vs new tables per location/station) and who may edit it.
 6. Policy for `possiblyPrinted` jobs after restart (auto skip vs ask staff) and who may reprint.
 7. Whether to enable `VITE_PRINTER_QUEUE_ENABLED` on staging after wiring.
+
+## 6. Update: owner-approved direction, T3 PRO and V3 MIX (2026-12-07)
+Approved architecture (owner, subject to production acceptance): external Ethernet receipt and kitchen printers are supported; SUNMI T3 PRO and V3 MIX are the candidate devices to evaluate. **No physical compatibility is claimed.**
+
+### Candidate device findings
+No page on sunmi.com itself was retrievable in this session; findings come from search results and third-party resellers, except where marked. Everything is **unverified until tested on the device** and must be re-checked on the official SUNMI product page or datasheet.
+
+| Item | T3 PRO | V3 MIX |
+|---|---|---|
+| Form | 15.6 inch desktop Android terminal (reseller listings) | 10.1 inch Android tablet POS with built-in printer (SUNMI HK and CZ regional pages) |
+| Built-in printer | **Conflicting.** Most reseller listings say the standard T3 PRO has none and the T3 PRO MAX has an 80 mm Seiko-class printer with cutter. Printer on T3 PRO: unconfirmed | Yes. Thermal, 58 mm or 80 mm option (CZ page); 70 mm/s, 80 mm roll (HK page) |
+| OS | Android 13 / SUNMI OS 4.0 (resellers) | SUNMI OS 4.0 on Android 13 (HK page) |
+| SoC / memory | Qualcomm QCM6490, 6 GB / 128 GB (resellers) | hexa-core Qualcomm, 4 GB / 32 GB (HK page) |
+| Network | Gigabit Ethernet / RJ45 listed by resellers; Wi-Fi generation inconsistent | 4G, Wi-Fi, BT; variants differ (resellers) |
+| NFC | listed by one reseller | NFC Type A/B, Mifare, FeliCa; the CZ page says SoftPOS payment apps are possible |
+| Payments | **Unconfirmed** whether Stripe Terminal / Tap to Pay on Android is supported on either (needs Stripe's supported-device list and a test; do not assume) | same |
+| Printer SDK | Same SUNMI built-in print service family, if the unit has a printer. Exact SDK/version for this model: unconfirmed | same; changelog snippets mention V3 MIX added in a PrinterX SDK version (1.0.21 per search summary), not read from the page |
+
+Sources: https://sunmi.com.hk/eng/products/sunmi-v3-mix/ , https://www.sunmi.cz/en/v3-mix.html , https://www.orderpin.co/hardware/sunmi-v3-mix/ , https://www.orderpin.co/hardware/sunmi-t3/ , https://blog.rospertech.com/sunmi-t3-pro-specs-guide-2026/ , https://allstarterminals.com/products/sunmi-t3-pro-high-performance-pos-system , https://docs.sunmi.com/en-US/cdixeghjk491/xdifeghjk535 (SDK versions, body not read). Resellers are not authoritative.
+
+Still not confirmed from official SUNMI sources: printer on T3 PRO vs T3 PRO MAX; PrinterX supported-model list and minimum OS; SDK licence and redistribution; Stripe/other payment-processor certification for T3 PRO and V3 MIX; Ethernet behaviour with Capacitor WebView (should work as ordinary network, but unverified).
+
+### What the owner must supply (no SUNMI binary is in this repo)
+The SUNMI plugin is written against `SunmiPrinterBackend` (`apps/mobile/pos/android/app/src/main/java/com/loohar/pos/printing/`). Until `SunmiPrinterBackendImpl` exists it reports `UNAVAILABLE` and never prints. After the licence is confirmed redistributable, supply **one** of:
+1. The official AIDL file `IWoyouService.aidl` (package `woyou.aidlservice.jiuiv5`, file path `app/src/main/aidl/woyou/aidlservice/jiuiv5/IWoyouService.aidl`, plus `ICallback.aidl`), and a `SunmiPrinterBackendImpl(Context)` that binds action `woyou.aidlservice.jiuiv5.IWoyouService` in package `woyou.aidlservice.jiuiv5` and forwards `status()` and `printBytes(byte[])` (`sendRAWData`).
+2. Or the official Maven dependency chosen after licence review (`com.sunmi:printerx` or `com.sunmi:printerlibrary`; versions seen: 1.0.20 and 1.0.18) added to `apps/mobile/pos/android/app/build.gradle`, with the same `SunmiPrinterBackendImpl`.
+Do not commit SUNMI binaries unless the licence allows redistribution.
+
+### Device-specific acceptance plan (T3 PRO and V3 MIX)
+Run the generic table in section 4 on each device with these additions. Record exact model code, SUNMI OS and Android versions, printer width, and whether a printer is fitted.
+| # | Test | Applies | Pass criteria | Result |
+|---|---|---|---|---|
+| D1 | Identify the exact T3 PRO variant (with or without printer) | T3 PRO | Written down from the device label and About screen | unverified |
+| D2 | Built-in printer via SUNMI service, all four ticket kinds | V3 MIX, T3 PRO if fitted | Correct width (58 vs 80 mm), cut/feed, accents replaced by "?" not garbage | unverified |
+| D3 | Ethernet printer over wired LAN from the device on RJ45 and on Wi-Fi | T3 PRO, V3 MIX (Wi-Fi) | prints on TCP 9100; unplug cable mid job gives UNCERTAIN, not a silent retry | unverified |
+| D4 | Kitchen printer routing by category and order type | both | as plan tests 10 to 12 | unverified |
+| D5 | Power loss and app kill during a print | both | job shows UNCERTAIN after restart; only a manager can resolve; no automatic reprint | unverified |
+| D6 | Two registers, one kitchen printer | both | needs server coordination (design only today); until then document one print host per printer | unverified |
+| D7 | Card payment on the device | both | per owner's chosen processor; confirm device is on its supported list first | unverified |
+| D8 | Plugin safety | both | non-private IPs rejected; oversize job rejected; timeouts honoured (3 s connect, 5 s write by default) | unverified |
+| D9 | Flag off | both | with `VITE_PRINTER_QUEUE_ENABLED` unset the app behaves exactly as before (browser print) | unverified |
+
+## 7. Implementation status (see report for commit ids)
+- Implemented and unit tested (pure JS): queue, UNCERTAIN state and authorized reprint, routing, dispatch, ESC/POS encoder, coordination functions.
+- Implemented and syntax/type compiled only: Android plugins (`javac` against Capacitor and android.jar). A Gradle build was not possible here (only JDK 27 is installed; the Android Gradle setup needs JDK 21).
+- Integrated: `RestaurantReceiptPreviewPage` print path, behind `VITE_PRINTER_QUEUE_ENABLED` (default off), needs `settingsJson.printing` configured; otherwise unchanged browser print.
+- Not done: a settings screen for printers and routing, a UI for UNCERTAIN jobs (managers), iOS plugins (not applicable to SUNMI; Ethernet printing on iOS is not implemented), server endpoints for coordination.

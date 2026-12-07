@@ -6,3 +6,4 @@ export * from "./storage.js";
 export * from "./queue.js";
 export * from "./escpos.js";
 export * from "./dispatch.js";
+export * from "./coordination.js";
