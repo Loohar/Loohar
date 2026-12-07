@@ -354,7 +354,7 @@ async function main() {
 
   const salesCents = priced.totalCents + tapped.totalCents + separate.reduce((sum, entry) => sum + entry.totalCents, 0);
 
-  const refund = (amountCents, key, reason = "Certification refund") => till("/payments/cash/refund", { orderId: placedOrder.id, amountCents, reason }, { "idempotency-key": key });
+  const refund = (amountCents, key, reason = "Certification refund") => till("/payments/cash/refund", { orderId: placedOrder.id, amountCents, reason, reasonCode: "OTHER_WITH_NOTE" }, { "idempotency-key": key });
   const newKey = () => crypto.randomBytes(16).toString("hex");
   assert.equal((await refund(500, newKey(), " ")).status, 400, "a reason is required");
   assert.equal((await refund(priced.totalCents + 1, newKey())).status, 409, "a refund cannot exceed the sale");
