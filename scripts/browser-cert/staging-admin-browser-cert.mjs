@@ -186,7 +186,8 @@ for (const k of ["support", "auditor"]) {
 
 // ---- BR-09 support session: open, banner, end
 await guarded("BR-09", "support session: opens with a reason, shows the banner, ends from the banner, token dies", async () => {
-  const s = ui.support, page = s.page; await page.goto(`${WEB}/admin`, { waitUntil: "domcontentloaded" }); await page.waitForTimeout(3000);
+  // Ending or losing a support session signs the administrator out of that browser (by design), so each support-session scenario uses its own browser session.
+  const s = await open("support-session"); await signInThroughUi(s, { ...A.support, label: "support", secret: K.support }); const page = s.page; await page.goto(`${WEB}/admin`, { waitUntil: "domcontentloaded" }); await page.waitForTimeout(3000);
   s.dialogs.length = 0;
   await rowAction(page, nameA, /^Open support session/); await page.waitForTimeout(4500);
   const banner = page.getByText("End support session"); const visible = await banner.count() > 0;
@@ -200,7 +201,8 @@ await guarded("BR-09", "support session: opens with a reason, shows the banner, 
   rec.check("BR-09", "support session: opens with a reason, shows the banner, ends from the banner, token dies", visible && prompted && live === 200 && gone && dead === 401, `reason prompt shown ${prompted}; banner shown ${visible}; session token ${live} then ${dead}; banner removed ${gone}; reason text visible in banner ${/Browser certification/.test(text)}`);
 });
 await guarded("BR-09b", "support session expires on its own in the browser (banner goes, token dies)", async () => {
-  const s = ui.support, page = s.page; await page.goto(`${WEB}/admin`, { waitUntil: "domcontentloaded" }); await page.waitForTimeout(3000);
+  // Ending or losing a support session signs the administrator out of that browser (by design), so each support-session scenario uses its own browser session.
+  const s = await open("support-session"); await signInThroughUi(s, { ...A.support, label: "support", secret: K.support }); const page = s.page; await page.goto(`${WEB}/admin`, { waitUntil: "domcontentloaded" }); await page.waitForTimeout(3000);
   s.supportToken = ""; s.dialogs.length = 0;
   await rowAction(page, nameA, /^Open support session/); await page.waitForTimeout(4500);
   const opened = await page.getByText("End support session").count() > 0; const token = s.supportToken;
