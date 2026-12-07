@@ -56,6 +56,7 @@
     "test:pos-cash-tender": "node scripts/pos-cash-tender-test.mjs",
     "test:pos-cash-performance": "node scripts/pos-cash-performance-test.mjs",
     "test:pos-offline": "node scripts/pos-offline-test.mjs",
+    "test:printer-queue": "node --test scripts/printer-queue-test.mjs",
     "test:tax-default-removal": "node scripts/tax-default-removal-test.mjs",
     "test:tax-service": "node scripts/tax-service-test.mjs",
     "test:tax-provider": "node scripts/tax-provider-test.mjs",
