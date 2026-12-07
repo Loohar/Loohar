@@ -50,3 +50,9 @@ Finding: **no evidence of unauthorized privileged actions. The data cannot prove
 3. Passwords were unique to these accounts and are never reused. Satisfied.
 
 Status: **contained and verified; open until criteria 1 and 2 close.**
+
+### Status update 2026-12-07 (INC-2026-12-04-01)
+- No new exposure. Hosted certification of `4c4f0fe` used only dedicated temporary accounts (runs 609991, 59f8d0, 609b6b); credentials stayed in mode-600 files outside the repository and were never printed.
+- Closure criterion 1 (owner confirmation of the historical sign-ins) remains **open**.
+- Closure criterion 2 (cleanup) remains **open**: no cleanup has run and none is authorised until certification finishes and the owner approves an explicit account-ID allowlist.
+- An API-suite attempt on 2026-12-07 against run id 6f21cf was invalid (accounts not yet created, every sign-in 401). It is excluded from results and caused no data change.
