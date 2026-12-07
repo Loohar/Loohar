@@ -270,6 +270,7 @@
     "test:notification-provider-policy": "node --test scripts/notification-provider-policy-test.mjs",
     "test:staging-cors-isolation": "node --test scripts/staging-cors-isolation-test.mjs",
     "test:admin-security-center": "node scripts/admin-security-center-test.mjs",
+    "test:device-management": "node --test scripts/device-management-test.mjs",
     "build:native": "node scripts/build-native-apps.mjs",
     "test:checkout-replay-intent-db": "node --experimental-test-module-mocks --test scripts/checkout-replay-intent-db-test.mjs",
     "test:pos-drawer-race-db": "node --experimental-test-module-mocks --test scripts/pos-drawer-race-db-test.mjs",
