@@ -18,6 +18,11 @@ Active development, unattended automated testing and waiting or blocked time are
 | 2026-12-03 | 22:30-unknown | Super Admin certification | Incident containment verification, consolidated staging release candidate, Security Center screens, hosted browser certification runs 1-4, isolation probes and fixes (CORS, robots, notification guard, role label) | not measured | not measured (runs were unattended; run start times are in the evidence files, UTC) | not measured (includes waiting on owner SQL steps and deliberate 31 s and 10.5 min test waits) | not measured; start taken from the first browser evidence file (2026-12-04 05:30 UTC); end unknown | loohar-admin-recovery, loohar-admin-screens, loohar-staging-banner, loohar-staging-rc-1 @ 4c4f0fe | staging (API and web on 4c4f0fe); production unchanged | In progress |
 | 2026-12-07 | 00:20-in progress | Super Admin certification | Hosted browser certification (36 scenarios plus banner check) and dedicated browser expiry test against 4c4f0fe, with fresh short-lived accounts | not measured | running; both started 00:20 (07:20 UTC); expiry test lasts about 36 minutes | not measured | start times measured from process launch; end pending | loohar-staging-rc-1 @ fac9e41 | staging | In progress |
 | 2026-12-07 | 00:45-unknown | Content Security Policy report-only | Report-only CSP header, sanitizing violation collector at /api/csp-report with body and rate limits, staging config derives the staging API and websocket hosts | not measured | unit and route tests run in seconds | not measured | not measured | loohar-csp-report-only @ b14a717 | none (branch only) | Built, not merged |
+| 2026-12-07 | 00:45-in progress | Customer mobile application | Started in an isolated worktree on a branch from loohar-staging-rc-1 (d9772ff); work delegated to a background engineering agent while certification tests run | not measured | not measured | not measured | not measured; start time from task launch | loohar-customer-app @ branch base d9772ff | none (branch only) | In progress |
+| 2026-12-07 | 00:45-in progress | Android signed builds and Play internal testing | Started in an isolated worktree on a branch from loohar-staging-rc-1 (d9772ff); work delegated to a background engineering agent while certification tests run | not measured | not measured | not measured | not measured; start time from task launch | loohar-android-release @ branch base d9772ff | none (branch only) | In progress |
+| 2026-12-07 | 00:45-in progress | Enterprise device management | Started in an isolated worktree on a branch from loohar-staging-rc-1 (d9772ff); work delegated to a background engineering agent while certification tests run | not measured | not measured | not measured | not measured; start time from task launch | loohar-device-management @ branch base d9772ff | none (branch only) | In progress |
+| 2026-12-07 | 00:45-in progress | Printer routing and SUNMI | Started in an isolated worktree on a branch from loohar-staging-rc-1 (d9772ff); work delegated to a background engineering agent while certification tests run | not measured | not measured | not measured | not measured; start time from task launch | loohar-printer-routing @ branch base d9772ff | none (branch only) | In progress |
+| 2026-12-07 | 00:45-in progress | Financial corrections design | Started in an isolated worktree on a branch from loohar-staging-rc-1 (d9772ff); work delegated to a background engineering agent while certification tests run | not measured | not measured | not measured | not measured; start time from task launch | loohar-financial-corrections @ branch base d9772ff | none (branch only) | In progress |
 
 ## Details
 
@@ -92,4 +97,34 @@ Active development, unattended automated testing and waiting or blocked time are
 - Test results: csp-report test 6/6 pass; not run in CI yet, not deployed
 - Outstanding blockers: Needs a staging deploy to collect real reports, then a policy review before any enforcement
 - Next action: Merge into the next release candidate after the certification finishes
+
+### 2026-12-07 00:45-in progress: Customer mobile application
+- Files or components: apps/mobile/customer, docs/mobile
+- Test results: pending
+- Outstanding blockers: none yet
+- Next action: Review agent report, verify results independently, record commits
+
+### 2026-12-07 00:45-in progress: Android signed builds and Play internal testing
+- Files or components: apps/mobile/*/android, docs/mobile
+- Test results: pending
+- Outstanding blockers: none yet
+- Next action: Review agent report, verify results independently, record commits
+
+### 2026-12-07 00:45-in progress: Enterprise device management
+- Files or components: apps/api device routes, admin and restaurant screens, docs/operations
+- Test results: pending
+- Outstanding blockers: none yet
+- Next action: Review agent report, verify results independently, record commits
+
+### 2026-12-07 00:45-in progress: Printer routing and SUNMI
+- Files or components: print abstraction layer, docs/operations
+- Test results: pending
+- Outstanding blockers: none yet
+- Next action: Review agent report, verify results independently, record commits
+
+### 2026-12-07 00:45-in progress: Financial corrections design
+- Files or components: docs/pos, correction policy service (proposed defaults), tests
+- Test results: pending
+- Outstanding blockers: none yet
+- Next action: Review agent report, verify results independently, record commits
 
