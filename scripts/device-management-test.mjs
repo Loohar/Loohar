@@ -184,3 +184,11 @@ test("command rate limit per device", async () => {
   for (let i = 0; i < 20; i++) await req(db, { input: { commandType: "refresh_config", idempotencyKey: key(`r${i}`), reason: "Pick up new menu now" } });
   await assert.rejects(() => req(db, { input: { commandType: "refresh_config", idempotencyKey: key("r99"), reason: "Pick up new menu now" } }), { code: "COMMAND_RATE_LIMITED" });
 });
+
+import { assignmentPayload, connectivityLabel, lastSeenText } from "../apps/web/src/apps/restaurant/deviceModel.js";
+test("restaurant screen model labels server state and cleans assignment input", () => {
+  assert.equal(connectivityLabel("never_seen"), "Never connected");
+  assert.equal(lastSeenText(null), "Never");
+  assert.equal(lastSeenText(new Date(NOW - 5 * 60_000), NOW), "5 min ago");
+  assert.deepEqual(assignmentPayload({ locationId: " ", stationName: " Bar ", assignedStaffId: "", assetTag: "T-1" }), { locationId: null, stationName: "Bar", assignedStaffId: null, assetTag: "T-1" });
+});
