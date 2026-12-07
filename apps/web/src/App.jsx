@@ -7743,6 +7743,14 @@ function AdminDashboardSkeleton() {
 }
 
 function AdminApp({ apiOnline, token, onImpersonate }) {
+  // The label comes from the server's answer for this account; it must never show a higher role than the person holds.
+  const [adminRoleName, setAdminRoleName] = useState("");
+  useEffect(() => {
+    let live = true;
+    if (!token) return undefined;
+    api("/api/admin/me/permissions", { token, skipDedupe: true }).then((me) => { if (live) setAdminRoleName(String(me?.role || "").toLowerCase().replace(/_/g, " ")); }).catch(() => { if (live) setAdminRoleName(""); });
+    return () => { live = false; };
+  }, [token]);
   const [restaurants, setRestaurants] = useState([]);
   const [analytics, setAnalytics] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -7980,7 +7988,7 @@ function AdminApp({ apiOnline, token, onImpersonate }) {
 
   return (
     <div className="space-y-6">
-      <SectionHeader eyebrow="Platform owner" title="Loohar Admin Center" icon={Shield} action={<button className="button-muted" onClick={loadAdmin}><RefreshCw size={18} />Refresh</button>} />
+      <SectionHeader eyebrow={adminRoleName || "Administrator"} title="Loohar Admin Center" icon={Shield} action={<button className="button-muted" onClick={loadAdmin}><RefreshCw size={18} />Refresh</button>} />
       <InlineError message={error} />
       {success ? <div className="success-box">{success}</div> : null}
       {!apiOnline ? <div className="error-box">API offline. Master Admin is showing demo data only; create, edit, domain, impersonation, and plan changes need the live API.</div> : null}
