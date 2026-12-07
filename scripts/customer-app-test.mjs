@@ -20,7 +20,7 @@ const { customerAppRouteDecision, CUSTOMER_APP_START_PATH } = await import("../a
 function filesUnder(dir) {
   const found = [];
   for (const entry of readdirSync(dir)) {
-    if (["www", "node_modules", "build", "Pods", "DerivedData"].includes(entry)) continue;
+    if (["www", "node_modules", "build", "Pods", "DerivedData", "public", ".gradle"].includes(entry)) continue;
     const path = join(dir, entry);
     if (statSync(path).isDirectory()) found.push(...filesUnder(path));
     else found.push(path);
