@@ -33,6 +33,7 @@ Active development, unattended automated testing and waiting or blocked time are
 | 2026-12-07 | 00:55-01:10 | Android signed builds and Play internal testing | Second pass: signed staging APK and AAB for POS, Restaurant, Driver and Customer with the existing release key (fingerprint matches v1.0.236); emulator install and launch; R8 experiment on a separate branch | not measured | emulator install and cold launch of four APKs; guard and host scans | not measured | agent run about 11 minutes (task record) | loohar-android-release, loohar-android-r8-experiment @ 2facee9, 9bf8478 | staging build artifacts only; nothing uploaded | Signed artifacts built, partly tested |
 | 2026-12-07 | 00:55-01:20 | Customer mobile application | Second pass: account deletion with password re-entry and financial-record retention, Loohar Customer name and icons, in-app route fixes, support and privacy page text, regenerated lockfile, iOS simulator build and run, Android build, Stripe 3-D Secure test in desktop Chromium against staging | not measured | 20 app tests (re-run by me); 5 deletion DB tests on a local throwaway database (agent run); iOS and Android builds | not measured | agent run about 17 minutes (task record) | loohar-customer-app @ d1b9772 | staging API used for the 3-D Secure test only; no deployment | Built and compiled, partly tested, not deployed |
 | 2026-12-07 | 00:55-01:20 | Financial corrections | Second pass: tip route fixed with audit and ledger entry; approved refund tiers wired for cash and card; append-only ledger migration (written, applied only to a local throwaway database); approvals; owner notifications; business-day close and reconciliation; processor rules verified against official docs | not measured | 16+4 unit and 6+7 database tests, all re-run by me on the local throwaway database | not measured | agent run about 17 minutes (task record) | loohar-financial-corrections @ 82964f8 | none (branch only; local database only) | Implemented and tested locally, not integrated or deployed |
+| 2026-12-07 | 00:20-01:30 | Super Admin certification | Run C, run D (retest), expiry browser test, 13 approval concurrency checks, full local CI at 4c4f0fe; 30-minute support-session browser test still running | not measured | browser suites 14-25 minutes each; expiry test 37 minutes; approval checks about 2 minutes; CI about 2 minutes | not measured; includes deliberate 9-minute step-up wait and 31-second enrolment waits | start and end times measured from process logs (UTC) | loohar-staging-rc-1 @ tooling only after 4c4f0fe | staging (4c4f0fe unchanged) | In progress |
 
 ## Details
 
@@ -197,4 +198,10 @@ Active development, unattended automated testing and waiting or blocked time are
 - Test results: unit and DB tests pass; agent also reports five regression DB suites and schema drift pass (not re-run by me); nothing run against real Stripe or Authorize.net; no web screens for approvals, reason codes or day close
 - Outstanding blockers: Owner: notification thresholds, solo-owner rule above 250 dollars, who edits policy, day-close mandatory, retention. Stripe cancel, overcapture and all Authorize.net operations not implemented.
 - Next action: Integration branch review of overlapping files; approval and day-close screens
+
+### 2026-12-07 00:20-01:30: Super Admin certification
+- Files or components: scripts/browser-cert, scripts/staging-approvals-concurrency-e2e.mjs, docs/security
+- Test results: run D 33 pass 0 fail 2 skipped 2 unverified; BR-18c pass; approvals 13/13; CI 38/38
+- Outstanding blockers: API suite needs a fresh short-lived account set: owner must run STAGING_AUTOMATION_ADMINS.sql
+- Next action: API suite, support 30-minute result, report
 
