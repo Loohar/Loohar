@@ -216,6 +216,7 @@
     "test:stripe-webhook-hardening-db": "node scripts/stripe-webhook-hardening-db-test.mjs",
     "test:pos-cash-drawer-setup": "node scripts/pos-cash-drawer-setup-test.mjs",
     "test:refund-idempotency": "node scripts/refund-idempotency-test.mjs",
+    "test:financial-correction-policy": "node --test scripts/financial-correction-policy-test.mjs",
     "test:refund-idempotency-db": "node scripts/refund-idempotency-db-test.mjs",
     "test:driver-claim-safety": "node scripts/driver-claim-safety-test.mjs",
     "test:driver-claim-race-db": "node --experimental-test-module-mocks scripts/driver-claim-race-db-test.mjs",
