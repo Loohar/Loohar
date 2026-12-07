@@ -103,7 +103,8 @@ import { planLimitSummary } from "../../shared/planEntitlements.js";
 import { normalizedPosError, posCanManageSubscription } from "./shared/posErrorMessage.js";
 import { otpauthQrDataUrl } from "./shared/otpauthQr.js";
 import { checkForUpdate, dismissUpdate } from "./shared/nativeAppUpdate.js";
-import { isNativeApp as isNativeAppShell } from "./shared/nativeApp.js";
+import { isCustomerNativeApp, isNativeApp as isNativeAppShell } from "./shared/nativeApp.js";
+import { customerAppRouteDecision } from "./shared/customerAppRoutes.js";
 
 const platformNavItems = [
   { id: "admin", label: "Master Admin", icon: Shield },
@@ -1943,6 +1944,9 @@ function normalizeBrowserHost(value = window.location.hostname) {
 
 function tenantHostRouteInfo() {
   const host = normalizeBrowserHost();
+  // Inside a native app the page host is "localhost", never a restaurant's domain. Without this the
+  // production bundle would treat "localhost" as a tenant custom domain and look up a site for it.
+  if (isNativeAppShell()) return { isTenantHost: false, host, slug: "" };
   if (host.endsWith(".vercel.app")) return { isTenantHost: false, host, slug: "" };
   if (!host || reservedTenantHosts.has(host) || host.endsWith(".local") || host === "0.0.0.0" || (import.meta.env.DEV && isPrivateNetworkHost(host))) return { isTenantHost: false, host, slug: "" };
   if (host.endsWith(`.${tenantRootDomain}`)) {
@@ -6909,7 +6913,9 @@ function AuthPage({ mode = "platform", apiOnline, onLogin }) {
   const copy = {
     platform: { title: "Platform Login", detail: "Sign in to Loohar and continue to the dashboard for your role.", allowed: null },
     admin: { title: "Platform Owner Login", detail: "Super Admin access for tenant, domain, subscription, and audit management.", allowed: adminRoles },
-    restaurant: { title: "Restaurant Sign In", detail: "Restaurant owner and staff access for orders, menu, delivery, loyalty, and operations.", allowed: restaurantRoles.concat(["CASHIER", "SERVER", "KITCHEN_STAFF"]) }
+    restaurant: { title: "Restaurant Sign In", detail: "Restaurant owner and staff access for orders, menu, delivery, loyalty, and operations.", allowed: restaurantRoles.concat(["CASHIER", "SERVER", "KITCHEN_STAFF"]) },
+    // Loohar customer app: customer accounts only. Staff, driver and admin accounts sign in to their own apps.
+    customer: { title: "Sign in to Loohar", detail: "Sign in to see your orders and order again. You can also order as a guest from any restaurant.", allowed: ["CUSTOMER"] }
   }[mode];
   const demoRoleByMode = {
     platform: "SUPER_ADMIN",
@@ -6937,6 +6943,8 @@ function AuthPage({ mode = "platform", apiOnline, onLogin }) {
   const [useRecoveryCode, setUseRecoveryCode] = useState(false);
   const [mfaEnrollment, setMfaEnrollment] = useState(null);
   const [mfaQrDataUrl, setMfaQrDataUrl] = useState("");
+  const [signUp, setSignUp] = useState(false);
+  const [fullName, setFullName] = useState("");
 
   // Drawing the QR is asynchronous, so it is produced when the enrolment arrives rather than during
   // render. If it fails the panel simply shows the typed key, which still works.
@@ -7144,6 +7152,36 @@ function AuthPage({ mode = "platform", apiOnline, onLogin }) {
     }
   }
 
+  // Public sign-up only ever creates a CUSTOMER account: the API ignores any role or tenant.
+  async function submitRegister(event) {
+    event.preventDefault();
+    setError("");
+    if (!canSubmitLogin) {
+      setError(loginReadinessMessage || "Enter your email and password.");
+      return;
+    }
+    if (fullName.trim().length < 2) {
+      setError("Enter your name.");
+      return;
+    }
+    setLoading(true);
+    try {
+      const payload = await api("/api/auth/register", {
+        method: "POST",
+        body: { email: normalizedLoginEmail, password, name: fullName.trim() },
+        skipAuth: true,
+        authRetry: false,
+        clearOnUnauthorized: false
+      });
+      await handleLoginPayload(payload);
+    } catch (registerError) {
+      setError(registerError.message);
+    } finally {
+      setPassword("");
+      setLoading(false);
+    }
+  }
+
   async function submitDemoLogin() {
     setError("");
     userEditedCredentials.current = false;
@@ -7211,9 +7249,15 @@ function AuthPage({ mode = "platform", apiOnline, onLogin }) {
         </section>
 
         {step === "login" ? (
-          <form className="panel grid gap-4" noValidate onSubmit={submitLogin}>
-            <h2 className="panel-title">Sign in</h2>
+          <form className="panel grid gap-4" noValidate onSubmit={mode === "customer" && signUp ? submitRegister : submitLogin}>
+            <h2 className="panel-title">{mode === "customer" && signUp ? "Create your account" : "Sign in"}</h2>
             <InlineError message={error} />
+            {mode === "customer" && signUp ? (
+              <label className="text-sm font-semibold text-slate-600">
+                Name
+                <input className="input mt-1" type="text" name="name" autoComplete="name" value={fullName} onChange={(event) => setFullName(event.target.value)} />
+              </label>
+            ) : null}
             <label className="text-sm font-semibold text-slate-600">
               Email
               <input
@@ -7239,7 +7283,7 @@ function AuthPage({ mode = "platform", apiOnline, onLogin }) {
                 className="input mt-1"
                 type="password"
                 name="password"
-                autoComplete="current-password"
+                autoComplete={mode === "customer" && signUp ? "new-password" : "current-password"}
                 value={password}
                 onKeyDown={markCredentialEntry}
                 onPaste={markCredentialEntry}
@@ -7250,7 +7294,12 @@ function AuthPage({ mode = "platform", apiOnline, onLogin }) {
                 }}
               />
             </label>
-            <button className="button-primary justify-center" type="submit" disabled={!canSubmitLogin}><LogIn size={18} />{loading ? "Signing in" : "Login"}</button>
+            <button className="button-primary justify-center" type="submit" disabled={!canSubmitLogin}><LogIn size={18} />{loading ? "Signing in" : mode === "customer" && signUp ? "Create account" : "Login"}</button>
+            {mode === "customer" ? (
+              <button className="button-muted justify-center" type="button" disabled={loading} onClick={() => { setError(""); setSignUp((current) => !current); }}>
+                {signUp ? "I already have an account" : "Create an account"}
+              </button>
+            ) : null}
             <a className="text-center text-sm font-bold text-mint" href="/forgot-password">Forgot password?</a>
             {showDemoLogin ? <button className="button-muted justify-center" type="button" disabled={loading} onClick={submitDemoLogin}>Use seeded development account</button> : null}
             {import.meta.env.DEV && mode === "platform" ? (
@@ -15960,6 +16009,24 @@ export default function App() {
     navigateInApp("/", { replace: true });
   }
 
+  // Customer app only: keep to customer screens, and never show the built-in demo restaurant (which
+  // the website uses when the API is unreachable) as if it were a real one.
+  if (isCustomerNativeApp()) {
+    const routeDecision = customerAppRouteDecision(initialPath);
+    if (!routeDecision.allowed) return <Redirecting to={routeDecision.redirectTo} />;
+    if (apiMode === "DEMO") {
+      return (
+        <div className="min-h-screen bg-[#f7f8fb] px-4 py-10 text-slate-700">
+          <main className="mx-auto max-w-md panel grid gap-4 text-center" role="alert">
+            <h1 className="panel-title">You appear to be offline</h1>
+            <p className="text-sm text-slate-500">Loohar needs a connection to show restaurants, menus and your orders. Check your connection and try again.</p>
+            <button className="button-primary justify-center" type="button" onClick={() => window.location.reload()}>Try again</button>
+          </main>
+        </div>
+      );
+    }
+  }
+
   if (isForgotPasswordRoute) {
     return <ForgotPasswordPage apiOnline={apiOnline} />;
   }
@@ -16005,7 +16072,7 @@ export default function App() {
     if (user && !requiresPasswordChange(user)) {
       return <Redirecting to={dashboardPathFor(user)} />;
     }
-    const mode = initialPath === "/admin/login" ? "admin" : initialPath === "/restaurant/login" ? "restaurant" : "platform";
+    const mode = isCustomerNativeApp() ? "customer" : initialPath === "/admin/login" ? "admin" : initialPath === "/restaurant/login" ? "restaurant" : "platform";
     return <AuthPage mode={mode} apiOnline={apiOnline} onLogin={handleLogin} />;
   }
 
