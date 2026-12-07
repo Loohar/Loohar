@@ -4,10 +4,13 @@
 // Needs owner-a, owner-b, support and auditor already enrolled (keys in <file>-mfa.txt, made by the other staging suites). Nothing secret is printed.
 import { homedir } from "node:os";
 import { apiCall, arg, freshCode, readBlocks, readKeys } from "./browser-cert/lib.mjs";
-const adminsFile = arg("admins"); if (!adminsFile) { console.error("usage: --admins F"); process.exit(2); }
+const adminsFile = arg("admins"), browserFile = arg("browser"); if (!adminsFile) { console.error("usage: --admins F"); process.exit(2); }
 const accts = readBlocks(adminsFile, "auto-"); const keys = readKeys(adminsFile.replace(".txt", "-mfa.txt"));
 const results = []; const check = (id, name, ok, detail) => { results.push({ id, ok }); console.log(`${ok ? "PASS" : "FAIL"} ${id} ${name} (${detail})`); };
-const who = { "owner-a": accts["auto-owner-a"], "owner-b": accts["auto-owner-b"], support: accts["auto-support"], auditor: accts["auto-auditor"] };
+// --browser uses the Technical Support account of the browser suite, so this test never signs in the account another test is holding.
+const supportAcct = browserFile ? readBlocks(browserFile, "auto-")["auto-browser-support"] : accts["auto-support"];
+if (browserFile) keys.support = readKeys(browserFile.replace(".txt", "-mfa.txt")).support;
+const who = { "owner-a": accts["auto-owner-a"], "owner-b": accts["auto-owner-b"], support: supportAcct, auditor: accts["auto-auditor"] };
 const tok = {};
 for (const [label, a] of Object.entries(who)) {
   if (!a || !keys[label]) { console.error(`missing account or key: ${label}`); process.exit(2); }
