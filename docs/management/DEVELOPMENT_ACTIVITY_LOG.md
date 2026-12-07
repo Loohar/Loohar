@@ -15,6 +15,8 @@ Active development, unattended automated testing and waiting or blocked time are
 | 2026-12-02 | 08:13-08:17 | Multiple streams | Historical entry from git history: 2 commits. Streams by commit count: Android (1), Release control and CI (1). | unknown | unknown | unknown | commit-span only: first to last commit is 0.1 h, an upper bound that is NOT working time; no session record exists for active, testing or waiting time | multiple (see git log) @ fa85cc0 | not recorded | Historical (from commits) |
 | 2026-12-03 | 07:47-23:21 | Multiple streams | Historical entry from git history: 58 commits. Streams by commit count: General (15), Super Admin (9), Security hardening (9), Hosted staging (7). | unknown | unknown | unknown | commit-span only: first to last commit is 15.6 h, an upper bound that is NOT working time; no session record exists for active, testing or waiting time | multiple (see git log) @ 336e7db | not recorded | Historical (from commits) |
 | 2026-12-07 | 00:07-00:23 | Multiple streams | Historical entry from git history: 6 commits. Streams by commit count: General (5), Super Admin (1). | unknown | unknown | unknown | commit-span only: first to last commit is 0.3 h, an upper bound that is NOT working time; no session record exists for active, testing or waiting time | multiple (see git log) @ 8c5b5fa | not recorded | Historical (from commits) |
+| 2026-12-03 | 22:30-unknown | Super Admin certification | Incident containment verification, consolidated staging release candidate, Security Center screens, hosted browser certification runs 1-4, isolation probes and fixes (CORS, robots, notification guard, role label) | not measured | not measured (runs were unattended; run start times are in the evidence files, UTC) | not measured (includes waiting on owner SQL steps and deliberate 31 s and 10.5 min test waits) | not measured; start taken from the first browser evidence file (2026-12-04 05:30 UTC); end unknown | loohar-admin-recovery, loohar-admin-screens, loohar-staging-banner, loohar-staging-rc-1 @ 4c4f0fe | staging (API and web on 4c4f0fe); production unchanged | In progress |
+| 2026-12-07 | 00:20-in progress | Super Admin certification | Hosted browser certification (36 scenarios plus banner check) and dedicated browser expiry test against 4c4f0fe, with fresh short-lived accounts | not measured | running; both started 00:20 (07:20 UTC); expiry test lasts about 36 minutes | not measured | start times measured from process launch; end pending | loohar-staging-rc-1 @ fac9e41 | staging | In progress |
 
 ## Details
 
@@ -71,4 +73,16 @@ Active development, unattended automated testing and waiting or blocked time are
 - Test results: not recorded in this entry
 - Outstanding blockers: n/a
 - Next action: n/a
+
+### 2026-12-03 22:30-unknown: Super Admin certification
+- Files or components: apps/web (Security Center, step-up dialog, banner), apps/api (CORS policy, notification provider policy), scripts/browser-cert, docs/security
+- Test results: CI on 4c4f0fe: secret scan 0 findings, audit 0 vulnerabilities, lint, build, security scan, npm test, 32 DB suites pass. Browser run results are in the certification report.
+- Outstanding blockers: Owner: confirm historical sign-ins, Render EMAIL_PROVIDER, SMS_PROVIDER and Stripe key mode. CSP report-only not built.
+- Next action: Finish hosted certification run, API suites, report
+
+### 2026-12-07 00:20-in progress: Super Admin certification
+- Files or components: scripts/browser-cert (suite tooling only; deployed code unchanged)
+- Test results: pending
+- Outstanding blockers: none for the run itself
+- Next action: Report counts; run API suites sequentially
 
