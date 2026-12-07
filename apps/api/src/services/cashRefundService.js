@@ -7,6 +7,9 @@
 import crypto from "crypto";
 import { prisma } from "../config/prisma.js";
 import { normalizeRefundIdempotencyKey, refundIdempotencyKeyHash } from "../modules/orderPayments/checkoutIdempotency.js";
+import { appendCorrection } from "./correctionLedgerService.js";
+import { authorizeCorrection, consumeApprovals } from "./correctionAuthorizationService.js";
+import { notifyCorrectionEvents } from "./correctionNotificationService.js";
 import { POS_PERMISSION, assertPosFeature, assertPosPermission, httpError, requireCashRegisterAccess } from "./posService.js";
 
 const REFUNDABLE_STATUSES = ["PAID", "PARTIALLY_REFUNDED"];
@@ -48,7 +51,9 @@ export async function refundCashPayment({
   deviceId,
   fingerprint,
   sessionDevice = null,
-  correctionKind = null
+  correctionKind = null,
+  reasonCode = null,
+  approvalIds = []
 }) {
   await assertPosFeature(restaurantId, "POST");
   await assertPosPermission(user, restaurantId, POS_PERMISSION.REFUND_CASH);
@@ -60,6 +65,7 @@ export async function refundCashPayment({
   if (cleanReason.length < 3 || cleanReason.length > 500) {
     throw httpError("Enter the reason for this refund (3 to 500 characters).", 400, { code: "POS_CASH_REFUND_REASON_REQUIRED" });
   }
+  if (!reasonCode) throw httpError("Choose a reason code for this refund.", 400, { code: "POS_CORRECTION_REASON_CODE_REQUIRED" });
   if (!orderId) throw httpError("orderId is required.", 400, { code: "POS_CASH_ORDER_REQUIRED" });
   // A void or duplicate-payment correction is a full refund that is also recorded as a correction.
   if (correctionKind != null && !FULL_REFUND_CORRECTIONS.includes(correctionKind)) {
@@ -79,7 +85,8 @@ export async function refundCashPayment({
   }
   const keyHash = refundIdempotencyKeyHash({ orderPaymentId: original.id, idempotencyKey: key });
 
-  return prisma.$transaction(async (tx) => {
+  let pendingNotify = null;
+  const outcome = await prisma.$transaction(async (tx) => {
     // Lock the payment so concurrent refunds see each other, then the drawer so a shift close
     // cannot count the drawer while cash is leaving it.
     await tx.$queryRaw`SELECT id FROM "RestaurantOrderPayment" WHERE id = ${original.id} FOR UPDATE`;
@@ -121,6 +128,16 @@ export async function refundCashPayment({
     }
 
     const now = new Date();
+    // Policy gate: role, amount tier, owner step-up, independent approvals, closed-day rule. Throws 403
+    // with CORRECTION_DENIED or CORRECTION_APPROVAL_REQUIRED before anything is written.
+    const ledgerKind = correctionKind === "VOID_ENTERED_IN_ERROR" ? "VOID" : amountCents === payment.totalCents && refundedBeforeCents === 0 ? "REFUND_FULL" : "REFUND_PARTIAL";
+    const authz = await authorizeCorrection({
+      tx, restaurantId, locationId, user, kind: ledgerKind, amountCents, orderPaymentId: payment.id, orderId: order.id,
+      original: { capturedAt: payment.paidAt || payment.createdAt }, approvalIds, now, shiftClosedAt: null
+    });
+    if (!authz.policy.reasonCodes.includes(reasonCode)) {
+      throw httpError("That reason code is not on this restaurant's list.", 400, { code: "POS_CORRECTION_REASON_CODE_INVALID", reasonCodes: authz.policy.reasonCodes });
+    }
     const refundedAfterCents = refundedBeforeCents + amountCents;
     const fullyRefunded = refundedAfterCents === payment.totalCents;
     const taxShareCents = refundTaxShareCents({ taxCents: payment.taxCents, totalCents: payment.totalCents, refundedBeforeCents, refundCents: amountCents });
@@ -177,6 +194,22 @@ export async function refundCashPayment({
         }
       });
     }
+    const tipTotalCents = (payment.restaurantTipCents || 0) + (payment.driverTipCents || 0);
+    const tipShareCents = refundTaxShareCents({ taxCents: tipTotalCents, totalCents: payment.totalCents, refundedBeforeCents, refundCents: amountCents });
+    const openSession = await tx.cashDrawerSession.findFirst({ where: { cashDrawerId: drawer.id, closedAt: null }, select: { id: true } });
+    const appended = await appendCorrection(tx, {
+      restaurantId, locationId: shift.locationId, kind: ledgerKind, orderId: order.id, orderPaymentId: payment.id, refundId: refund.id,
+      cashLedgerEntryId: ledger.id, cashDrawerSessionId: openSession?.id || null, shiftId: shift.id, deviceId: device.id,
+      provider: "MANUAL", idempotencyKey: keyHash, request: { orderPaymentId: payment.id, kind: ledgerKind, amountCents },
+      reasonCode, reasonNote: cleanReason, amountCents: -amountCents, taxDeltaCents: -taxShareCents, tipDeltaCents: -tipShareCents,
+      before: { status: payment.status, totalCents: payment.totalCents, refundedCents: refundedBeforeCents, drawerBalanceCents: drawer.currentBalanceCents },
+      after: { status, totalCents: payment.totalCents, refundedCents: refundedAfterCents, drawerBalanceCents: drawer.currentBalanceCents - amountCents },
+      tender: "CASH", refundTender: "CASH", policyVersion: authz.policy.version, policySnapshot: { tiers: authz.decision.approval?.tier ?? null, notify: authz.notify },
+      approvalIds: authz.approvalRows.map((r) => r.id), businessDate: authz.businessDate, postedBusinessDate: authz.postedBusinessDate,
+      periodClosedAtCreate: authz.periodClosedAtCreate, actorRole: user.role, createdByUserId: user.id, now
+    });
+    await consumeApprovals(tx, authz.approvalRows, appended.entry.id);
+    pendingNotify = { restaurantId, kind: ledgerKind, amountCents, actorUserId: user.id, orderNumber: order.orderNumber, events: authz.notify, correctionId: appended.entry.id, reasonCode, approverIds: authz.approvalRows.map((r) => r.approverUserId) };
     const receipt = await tx.posReceipt.create({
       data: {
         restaurantId,
@@ -232,6 +265,7 @@ export async function refundCashPayment({
       }
     });
     return refundResult(refund, {
+      correctionId: appended.entry.id,
       replayed: false,
       paymentStatus: status,
       originalTotalCents: payment.totalCents,
@@ -242,4 +276,6 @@ export async function refundCashPayment({
       receiptNumber: receipt.receiptNumber
     });
   });
+  if (pendingNotify) await notifyCorrectionEvents(pendingNotify);
+  return outcome;
 }

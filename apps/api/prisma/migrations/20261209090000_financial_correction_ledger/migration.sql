@@ -74,6 +74,7 @@ CREATE TABLE "FinancialCorrectionApproval" (
   "requestedByUserId" TEXT NOT NULL,
   "approverUserId"    TEXT NOT NULL,
   "approverRole"      TEXT NOT NULL,
+  "stepUpVerified"    BOOLEAN NOT NULL DEFAULT false,
   "deviceId"          TEXT,
   "note"              TEXT,
   "expiresAt"         TIMESTAMP(3) NOT NULL,

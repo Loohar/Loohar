@@ -2165,6 +2165,7 @@ model FinancialCorrectionApproval {
   requestedByUserId String
   approverUserId    String
   approverRole      String
+  stepUpVerified    Boolean   @default(false)
   deviceId          String?
   note              String?
   expiresAt         DateTime

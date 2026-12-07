@@ -50,7 +50,7 @@ export const DEFAULT_POLICY = Object.freeze({
   notify: { refundOverCents: 10000, anyAfterDayClose: true, anyChargebackAdjustment: true, refundsPerActorPerDay: 5 },
   tip: { adjustWindowMs: 24 * HOUR, maxPercentOfOriginalBase: 100 },
   kinds: {
-    VOID: { actorMinRole: "STAFF", selfApprovalBan: true, maxAgeMs: 2 * HOUR, tiers: [{ upToCents: 2500, requires: "NONE", approvals: 0 }, { upToCents: 5000, requires: "MANAGER", approvals: 1 }, T_OWNER, T_TWO] },
+    VOID: { actorMinRole: "MANAGER", selfApprovalBan: true, maxAgeMs: 24 * HOUR, tiers: [T_SMALL, T_OWNER, T_TWO] },
     REFUND_FULL: { actorMinRole: "MANAGER", selfApprovalBan: true, maxAgeMs: 90 * DAY, tiers: [T_SMALL, T_OWNER, T_TWO] },
     REFUND_PARTIAL: { actorMinRole: "MANAGER", selfApprovalBan: true, maxAgeMs: 90 * DAY, tiers: [T_SMALL, T_OWNER, T_TWO] },
     TIP_ADJUSTMENT: { actorMinRole: "STAFF", selfApprovalBan: true, maxAgeMs: 24 * HOUR, tiers: [{ upToCents: 2000, requires: "NONE", approvals: 0 }, { upToCents: null, requires: "MANAGER", approvals: 1 }] },

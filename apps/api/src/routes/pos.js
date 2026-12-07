@@ -42,6 +42,8 @@ import {
 } from "../services/posService.js";
 import { refundCashPayment } from "../services/cashRefundService.js";
 import { addCorrectionNote, listCorrections } from "../services/financialCorrectionService.js";
+import { approveCorrectionRequest } from "../services/correctionAuthorizationService.js";
+import { closeBusinessDay, previewBusinessDay } from "../services/businessDayService.js";
 
 const router = express.Router();
 
@@ -522,9 +524,45 @@ router.post("/:restaurantId/pos/payments/cash/refund", forbidInSupportSession, r
       amountCents: req.body?.amountCents,
       reason: req.body?.reason,
       correctionKind: req.body?.correctionKind || null,
+      reasonCode: req.body?.reasonCode || null,
+      approvalIds: Array.isArray(req.body?.approvalIds) ? req.body.approvalIds.map(String).slice(0, 5) : [],
       idempotencyKey: req.get("idempotency-key"),
       sessionDevice: req.posSessionDevice,
       ...deviceContext(req)
+    });
+    res.status(result.replayed ? 200 : 201).json(result);
+  } catch (error) {
+    next(error);
+  }
+});
+
+// An approver (manager or owner, signed in on this register with their own PIN) signs off one exact request.
+router.post("/:restaurantId/pos/corrections/approvals", forbidInSupportSession, requirePosSession, async (req, res, next) => {
+  try {
+    const result = await approveCorrectionRequest({
+      restaurantId: req.resolvedRestaurantId, user: req.user, orderId: req.body?.orderId, kind: req.body?.kind,
+      amountCents: req.body?.amountCents, requestedByUserId: req.body?.requestedByUserId, mfaCode: req.body?.mfaCode,
+      note: req.body?.note, deviceId: deviceContext(req).deviceId
+    });
+    res.status(result.replayed ? 200 : 201).json({ approvalId: result.approval.id, requestHash: result.requestHash, expiresAt: result.approval.expiresAt, stepUpVerified: result.approval.stepUpVerified });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get("/:restaurantId/pos/business-day/:businessDate", requirePosSession, async (req, res, next) => {
+  try {
+    res.json(await previewBusinessDay({ restaurantId: req.resolvedRestaurantId, user: req.user, businessDate: req.params.businessDate, locationId: req.query.locationId || null }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post("/:restaurantId/pos/business-day/:businessDate/close", forbidInSupportSession, requirePosSession, async (req, res, next) => {
+  try {
+    const result = await closeBusinessDay({
+      restaurantId: req.resolvedRestaurantId, user: req.user, businessDate: req.params.businessDate, locationId: req.body?.locationId || null,
+      discrepancyNote: req.body?.discrepancyNote || null, acknowledgeDiscrepancy: req.body?.acknowledgeDiscrepancy === true
     });
     res.status(result.replayed ? 200 : 201).json(result);
   } catch (error) {

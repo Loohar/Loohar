@@ -105,9 +105,10 @@ test("policy: insufficient role is denied", () => {
   assert.equal(evaluateCorrectionPolicy({ ctx: { kind: "REFUND_PARTIAL", amountCents: 100, actor: staff, now: mins(1), original } }).decision, "deny");
 });
 
-test("policy: time limits (void window) deny", () => {
-  const r = evaluateCorrectionPolicy({ ctx: { kind: "VOID", amountCents: 1000, actor: staff, now: mins(3 * 60), original } });
-  assert.equal(r.decision, "deny");
+test("policy: time limits (void window) deny; staff cannot void", () => {
+  assert.equal(evaluateCorrectionPolicy({ ctx: { kind: "VOID", amountCents: 1000, actor: mgr, now: mins(25 * 60), original } }).decision, "deny");
+  assert.equal(evaluateCorrectionPolicy({ ctx: { kind: "VOID", amountCents: 1000, actor: mgr, now: mins(60), original } }).decision, "allow");
+  assert.equal(evaluateCorrectionPolicy({ ctx: { kind: "VOID", amountCents: 1000, actor: staff, now: mins(60), original } }).decision, "deny");
 });
 
 test("policy: closed day needs an owner (with step-up) even for small amounts, and the window is configurable", () => {
