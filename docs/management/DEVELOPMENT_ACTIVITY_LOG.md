@@ -17,6 +17,7 @@ Active development, unattended automated testing and waiting or blocked time are
 | 2026-12-07 | 00:07-00:23 | Multiple streams | Historical entry from git history: 6 commits. Streams by commit count: General (5), Super Admin (1). | unknown | unknown | unknown | commit-span only: first to last commit is 0.3 h, an upper bound that is NOT working time; no session record exists for active, testing or waiting time | multiple (see git log) @ 8c5b5fa | not recorded | Historical (from commits) |
 | 2026-12-03 | 22:30-unknown | Super Admin certification | Incident containment verification, consolidated staging release candidate, Security Center screens, hosted browser certification runs 1-4, isolation probes and fixes (CORS, robots, notification guard, role label) | not measured | not measured (runs were unattended; run start times are in the evidence files, UTC) | not measured (includes waiting on owner SQL steps and deliberate 31 s and 10.5 min test waits) | not measured; start taken from the first browser evidence file (2026-12-04 05:30 UTC); end unknown | loohar-admin-recovery, loohar-admin-screens, loohar-staging-banner, loohar-staging-rc-1 @ 4c4f0fe | staging (API and web on 4c4f0fe); production unchanged | In progress |
 | 2026-12-07 | 00:20-in progress | Super Admin certification | Hosted browser certification (36 scenarios plus banner check) and dedicated browser expiry test against 4c4f0fe, with fresh short-lived accounts | not measured | running; both started 00:20 (07:20 UTC); expiry test lasts about 36 minutes | not measured | start times measured from process launch; end pending | loohar-staging-rc-1 @ fac9e41 | staging | In progress |
+| 2026-12-07 | 00:45-unknown | Content Security Policy report-only | Report-only CSP header, sanitizing violation collector at /api/csp-report with body and rate limits, staging config derives the staging API and websocket hosts | not measured | unit and route tests run in seconds | not measured | not measured | loohar-csp-report-only @ b14a717 | none (branch only) | Built, not merged |
 
 ## Details
 
@@ -85,4 +86,10 @@ Active development, unattended automated testing and waiting or blocked time are
 - Test results: pending
 - Outstanding blockers: none for the run itself
 - Next action: Report counts; run API suites sequentially
+
+### 2026-12-07 00:45-unknown: Content Security Policy report-only
+- Files or components: apps/web/vercel.json, apps/api/src/routes/cspReport.js, apps/api/src/services/cspReport.js, scripts/generate-staging-web-config.mjs, scripts/csp-report-test.mjs
+- Test results: csp-report test 6/6 pass; not run in CI yet, not deployed
+- Outstanding blockers: Needs a staging deploy to collect real reports, then a policy review before any enforcement
+- Next action: Merge into the next release candidate after the certification finishes
 

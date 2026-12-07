@@ -36,7 +36,14 @@ for (const [k, label] of [["owner", "owner-a"], ["owner2", "owner-b"]]) if (!K[k
 const browser = await chromium.launch({ channel: "chrome" });
 const sessions = [];
 const open = async (label, viewport) => { const s = await openSession(browser, { share, viewport, label }); sessions.push(s); return s; };
-const guarded = async (id, name, fn) => { try { await fn(); } catch (e) { rec.fail(id, name, `exception: ${String(e.message).split("\n")[0].slice(0, 160)}`); } };
+// On an exception every open page is photographed and its headings are noted, so a failure can be classified (product or suite) from evidence.
+const guarded = async (id, name, fn) => {
+  try { await fn(); } catch (e) {
+    let seen = "";
+    for (const sess of sessions) { try { const p = sess.page; await shot(rec, p, `failure-${id}-${sess.label || "page"}`); seen += ` [${new URL(p.url()).pathname}: ${(await p.locator("h1,h2,[role=alert]").allInnerTexts()).join(" / ").slice(0, 120)}]`; } catch {} }
+    rec.fail(id, name, `exception: ${String(e.message).split("\n")[0].slice(0, 160)}; pages${seen.slice(0, 400)}`);
+  }
+};
 const adminApi = (token, method, path, body) => apiCall(method, `/api/admin${path}`, { token, body });
 const stepUp = async (token, label, secret) => (await adminApi(token, "POST", "/step-up", { code: await freshCode(label, secret) })).status === 200;
 
@@ -203,19 +210,7 @@ await guarded("BR-09", "support session: opens with a reason, shows the banner, 
   const prompted = s.dialogs.some((d) => d.startsWith("prompt"));
   rec.check("BR-09", "support session: opens with a reason, shows the banner, ends from the banner, token dies", visible && prompted && live === 200 && gone && dead === 401, `reason prompt shown ${prompted}; banner shown ${visible}; session token ${live} then ${dead}; banner removed ${gone}; reason text visible in banner ${/Browser certification/.test(text)}`);
 });
-await guarded("BR-09b", "support session expires on its own in the browser (banner goes, token dies)", async () => {
-  // Ending or losing a support session signs the administrator out of that browser (by design), so each support-session scenario uses its own browser session.
-  const s = await open("support-session"); await signInThroughUi(s, { ...A.support, label: "support", secret: K.support }); const page = s.page; await page.goto(`${WEB}/admin`, { waitUntil: "domcontentloaded" }); await page.waitForTimeout(3000);
-  s.supportToken = ""; s.dialogs.length = 0;
-  await rowAction(page, nameA, /^Open support session/); await page.waitForTimeout(4500);
-  const opened = await page.getByText("End support session").count() > 0; const token = s.supportToken;
-  const t0 = Date.now(); let deadAt = 0;
-  while (token && Date.now() - t0 < 8 * 60 * 1000) { await sleep(10000); if ((await apiCall("GET", "/api/auth/me", { token })).status === 401) { deadAt = Date.now(); break; } }
-  await page.goto(`${WEB}/admin`, { waitUntil: "domcontentloaded" }); await page.waitForTimeout(4000);
-  const bannerGone = await page.getByText("End support session").count() === 0;
-  rec.check("BR-09b", "support session expires on its own in the browser (banner goes, token dies)", opened && Boolean(token) && deadAt > 0 && bannerGone, `opened ${opened}; session token refused after ${deadAt ? Math.round((deadAt - t0) / 1000) : "never"} s (limit 480 s); banner gone after reload ${bannerGone}`);
-});
-
+rec.unverified("BR-09b", "support session expires on its own in the browser (banner goes, token dies)", "The screen offers no duration choice and the default is 30 minutes, longer than this run waits. Natural expiry is verified at the API (SUP-29); the browser behaviour at expiry is not observed in this run.");
 // ---- BR-10..12 screens that the Admin Center does not have yet
 async function pageHas(page, path, pattern) { await page.goto(`${WEB}${path}`, { waitUntil: "domcontentloaded" }); await page.waitForTimeout(2500); const t = await bodyText(page); return pattern.test(t); }
 // BR-10 and BR-12 run together after BR-11 (they need an owner session older than the 10 minute step-up window).
