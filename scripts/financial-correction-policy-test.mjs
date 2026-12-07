@@ -1,9 +1,8 @@
-// Tests for the PROPOSED financial correction policy engine. The default values asserted here are
-// proposals pending owner decisions; tests that depend on them say so. Pure: no database or network.
+// Tests for the financial correction policy engine and its owner-approved default tiers. Pure: no database or network.
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  PROPOSED_DEFAULT_POLICY as P,
+  DEFAULT_POLICY as P,
   checkCorrectionInvariants,
   evaluateCorrectionPolicy,
   evaluateCorrection
@@ -44,41 +43,66 @@ test("invariants: refund must go to the original tender", () => {
   assert.ok(r.violations.some((v) => v.code === "TENDER_MISMATCH"));
 });
 
-test("invariants: tip raise blocked after settlement; limit over authorization", () => {
-  const tip = (newTipCents, o = {}) => checkCorrectionInvariants({ original: { ...original, ...o }, correction: corr({ kind: "TIP_ADJUSTMENT", newTipCents, amountCents: Math.abs(newTipCents - 500) }) });
-  assert.equal(tip(700).ok, true);
-  assert.ok(tip(700, { settled: true }).violations.some((v) => v.code === "TIP_INCREASE_AFTER_SETTLEMENT"));
-  assert.equal(tip(300, { settled: true }).ok, true, "lowering a tip after settlement is a refund-like reduction, not blocked here");
-  // PROPOSED DEFAULT: +20% over authorization. 5000 authorized -> ceiling 6000; base 4500 + tip 1500 = 6000 ok, 1501 not.
-  assert.equal(tip(1500).ok, true);
-  assert.ok(tip(1501).violations.some((v) => v.code === "TIP_ABOVE_PROCESSOR_LIMIT"));
+test("invariants: card tip cannot be raised after capture; ceiling must come from the processor", () => {
+  const card = { ...original, cardProcessed: true };
+  const tip = (newTipCents, o = {}) => checkCorrectionInvariants({ original: { ...card, ...o }, correction: corr({ kind: "TIP_ADJUSTMENT", newTipCents, amountCents: Math.abs(newTipCents - 500) }) });
+  assert.equal(tip(500 - 100).ok, true, "lowering before capture is fine");
+  assert.ok(tip(700).violations.some((v) => v.code === "TIP_ABOVE_PROCESSOR_LIMIT"), "no confirmed headroom above the authorization");
+  assert.equal(tip(700, { processorCeilingCents: 5500 }).ok, true);
+  assert.ok(tip(1100, { processorCeilingCents: 5500 }).violations.some((v) => v.code === "TIP_ABOVE_PROCESSOR_LIMIT"));
+  assert.ok(tip(700, { captured: true, processorCeilingCents: 9000 }).violations.some((v) => v.code === "TIP_INCREASE_AFTER_CAPTURE"));
+  assert.ok(tip(700, { settled: true }).violations.some((v) => v.code === "TIP_INCREASE_AFTER_CAPTURE"));
+  // Cash or manual payments have no processor ceiling.
+  assert.equal(checkCorrectionInvariants({ original, correction: corr({ kind: "TIP_ADJUSTMENT", newTipCents: 900, amountCents: 400 }) }).ok, true);
   const mismatch = checkCorrectionInvariants({ original, correction: corr({ kind: "TIP_ADJUSTMENT", newTipCents: 700, amountCents: 100 }) });
   assert.ok(mismatch.violations.some((v) => v.code === "TIP_DELTA_MISMATCH"));
 });
 
-test("policy (proposed defaults): small partial refund by manager is allowed alone; mid tier needs one approval", () => {
-  const small = evaluateCorrectionPolicy({ ctx: { kind: "REFUND_PARTIAL", amountCents: 4000, actor: mgr, now: mins(10), original } });
-  assert.equal(small.decision, "allow");
-  const mid = evaluateCorrectionPolicy({ ctx: { kind: "REFUND_PARTIAL", amountCents: 10000, actor: mgr, now: mins(10), original } });
-  assert.equal(mid.decision, "needs_approval");
-  assert.deepEqual([mid.approval.minRole, mid.approval.count], ["MANAGER", 1]);
+const own = { ...owner, stepUp: true };
+const ownA = (id) => ({ userId: id, role: "OWNER", stepUp: true });
+
+test("approved tiers: manager alone up to $50", () => {
+  const r = evaluateCorrectionPolicy({ ctx: { kind: "REFUND_PARTIAL", amountCents: 5000, actor: mgr, now: mins(10), original } });
+  assert.equal(r.decision, "allow");
 });
 
-test("policy: self-approval banned and duplicate approvers counted once", () => {
-  const ctx = { kind: "REFUND_PARTIAL", amountCents: 10000, actor: mgr, now: mins(10), original };
-  assert.equal(evaluateCorrectionPolicy({ ctx: { ...ctx, approvals: [{ userId: mgr.id, role: "MANAGER" }] } }).decision, "needs_approval");
-  assert.equal(evaluateCorrectionPolicy({ ctx: { ...ctx, approvals: [{ userId: owner.id, role: "OWNER" }] } }).decision, "allow");
-  const two = { ...ctx, amountCents: 30000 };
-  const dup = evaluateCorrectionPolicy({ ctx: { ...two, approvals: [{ userId: "o1", role: "OWNER" }, { userId: "o1", role: "OWNER" }] } });
+test("approved tiers: above $50 up to $250 needs an owner with step-up", () => {
+  const ctx = { kind: "REFUND_PARTIAL", amountCents: 5001, actor: mgr, now: mins(10), original };
+  const r = evaluateCorrectionPolicy({ ctx });
+  assert.equal(r.decision, "needs_approval");
+  assert.equal(r.approval.minRole, "OWNER");
+  assert.equal(evaluateCorrectionPolicy({ ctx: { ...ctx, approvals: [{ userId: "o1", role: "OWNER", stepUp: false }] } }).decision, "needs_approval", "no step-up");
+  assert.equal(evaluateCorrectionPolicy({ ctx: { ...ctx, approvals: [{ userId: "m9", role: "MANAGER", stepUp: true }] } }).decision, "needs_approval", "manager approver is not enough");
+  assert.equal(evaluateCorrectionPolicy({ ctx: { ...ctx, approvals: [ownA("o1")] } }).decision, "allow");
+  assert.equal(evaluateCorrectionPolicy({ ctx: { ...ctx, amountCents: 25000, approvals: [ownA("o1")] } }).decision, "allow");
+  // An owner acting alone needs their own fresh step-up.
+  assert.equal(evaluateCorrectionPolicy({ ctx: { ...ctx, actor: owner } }).decision, "needs_approval");
+  assert.equal(evaluateCorrectionPolicy({ ctx: { ...ctx, actor: own } }).decision, "allow");
+});
+
+test("approved tiers: above $250 needs two independent approvers including an owner", () => {
+  const ctx = { kind: "REFUND_PARTIAL", amountCents: 25001, actor: mgr, now: mins(10), original };
+  assert.equal(evaluateCorrectionPolicy({ ctx }).approval.count, 2);
+  assert.equal(evaluateCorrectionPolicy({ ctx: { ...ctx, approvals: [ownA("o1")] } }).decision, "needs_approval");
+  assert.equal(evaluateCorrectionPolicy({ ctx: { ...ctx, approvals: [{ userId: "m8", role: "MANAGER", stepUp: true }, { userId: "m9", role: "MANAGER", stepUp: true }] } }).decision, "needs_approval", "no owner");
+  assert.equal(evaluateCorrectionPolicy({ ctx: { ...ctx, approvals: [ownA("o1"), { userId: "m9", role: "MANAGER" }] } }).decision, "allow");
+  const dup = evaluateCorrectionPolicy({ ctx: { ...ctx, approvals: [ownA("o1"), ownA("o1")] } });
   assert.equal(dup.decision, "needs_approval");
   assert.equal(dup.approval.missing, 1);
-  assert.equal(evaluateCorrectionPolicy({ ctx: { ...two, approvals: [{ userId: "o1", role: "OWNER" }, { userId: "o2", role: "OWNER" }] } }).decision, "allow");
+  // The actor, even an owner, does not count as one of the two.
+  assert.equal(evaluateCorrectionPolicy({ ctx: { ...ctx, actor: own, approvals: [{ userId: "m9", role: "MANAGER" }] } }).decision, "needs_approval");
 });
 
-test("policy: insufficient role is denied; low-role approver does not count", () => {
-  assert.equal(evaluateCorrectionPolicy({ ctx: { kind: "REFUND_PARTIAL", amountCents: 100, actor: staff, now: mins(1), original } }).decision, "deny");
-  const r = evaluateCorrectionPolicy({ ctx: { kind: "REFUND_PARTIAL", amountCents: 10000, actor: mgr, now: mins(1), original, approvals: [{ userId: "s9", role: "STAFF" }] } });
+test("policy: self-approval is ignored", () => {
+  const ctx = { kind: "REFUND_PARTIAL", amountCents: 10000, actor: mgr, now: mins(10), original };
+  const r = evaluateCorrectionPolicy({ ctx: { ...ctx, approvals: [{ userId: mgr.id, role: "MANAGER", stepUp: true }] } });
   assert.equal(r.decision, "needs_approval");
+  const ownerSelf = evaluateCorrectionPolicy({ ctx: { ...ctx, actor: own, kind: "REFUND_PARTIAL", amountCents: 30000, approvals: [ownA(own.id)] } });
+  assert.equal(ownerSelf.decision, "needs_approval");
+});
+
+test("policy: insufficient role is denied", () => {
+  assert.equal(evaluateCorrectionPolicy({ ctx: { kind: "REFUND_PARTIAL", amountCents: 100, actor: staff, now: mins(1), original } }).decision, "deny");
 });
 
 test("policy: time limits (void window) deny", () => {
@@ -86,28 +110,32 @@ test("policy: time limits (void window) deny", () => {
   assert.equal(r.decision, "deny");
 });
 
-test("policy: closed day raises the bar to owner approval and expires", () => {
+test("policy: closed day needs an owner (with step-up) even for small amounts, and the window is configurable", () => {
   const base = { kind: "REFUND_PARTIAL", amountCents: 1000, actor: mgr, now: mins(60), original, dayClosedAt: mins(30) };
   const r = evaluateCorrectionPolicy({ ctx: base });
   assert.equal(r.decision, "needs_approval");
   assert.equal(r.approval.minRole, "OWNER");
-  assert.equal(evaluateCorrectionPolicy({ ctx: { ...base, approvals: [{ userId: owner.id, role: "OWNER" }] } }).decision, "allow");
+  assert.ok(r.notify.includes("CLOSED_DAY_CORRECTION"));
+  assert.equal(evaluateCorrectionPolicy({ ctx: { ...base, approvals: [ownA("o1")] } }).decision, "allow");
+  assert.equal(evaluateCorrectionPolicy({ ctx: { ...base, actor: own } }).decision, "allow", "owner acting with step-up");
   const late = { ...base, now: new Date(base.dayClosedAt.getTime() + 31 * 24 * 3600_000) };
   assert.equal(evaluateCorrectionPolicy({ ctx: late }).decision, "deny");
+  const longer = { ...P, closedPeriod: { ...P.closedPeriod, maxAgeAfterDayCloseMs: 60 * 24 * 3600_000 } };
+  assert.equal(evaluateCorrectionPolicy({ policy: longer, ctx: { ...late, approvals: [ownA("o1")] } }).decision, "allow");
 });
 
-test("policy: a restaurant can load its own policy, including deny after close", () => {
+test("policy: a restaurant can load its own policy", () => {
   const strict = { ...P, closedPeriod: { ...P.closedPeriod, afterDayClose: "deny" } };
-  const r = evaluateCorrectionPolicy({ policy: strict, ctx: { kind: "REFUND_PARTIAL", amountCents: 100, actor: owner, now: mins(60), original, dayClosedAt: mins(30) } });
+  const r = evaluateCorrectionPolicy({ policy: strict, ctx: { kind: "REFUND_PARTIAL", amountCents: 100, actor: own, now: mins(60), original, dayClosedAt: mins(30) } });
   assert.equal(r.decision, "deny");
-  const noBan = { ...P, kinds: { ...P.kinds, REFUND_PARTIAL: { ...P.kinds.REFUND_PARTIAL, selfApprovalBan: false } } };
-  const ok = evaluateCorrectionPolicy({ policy: noBan, ctx: { kind: "REFUND_PARTIAL", amountCents: 10000, actor: owner, now: mins(1), original, approvals: [{ userId: owner.id, role: "OWNER" }] } });
-  assert.equal(ok.decision, "allow");
 });
 
-test("policy: chargeback adjustment needs two owners; unknown kind denied", () => {
-  const r = evaluateCorrectionPolicy({ ctx: { kind: "CHARGEBACK_ADJUSTMENT", amountCents: 100, actor: owner, now: mins(1), original } });
-  assert.equal(r.approval.count, 2);
+test("policy: notifications for high-value refunds and chargeback adjustments", () => {
+  const hv = evaluateCorrectionPolicy({ ctx: { kind: "REFUND_PARTIAL", amountCents: 10001, actor: mgr, now: mins(1), original, approvals: [ownA("o1")] } });
+  assert.ok(hv.notify.includes("HIGH_VALUE_REFUND"));
+  const cb = evaluateCorrectionPolicy({ ctx: { kind: "CHARGEBACK_ADJUSTMENT", amountCents: 100, actor: own, now: mins(1), original } });
+  assert.equal(cb.approval.count, 2);
+  assert.ok(cb.notify.includes("CHARGEBACK_ADJUSTMENT"));
   assert.equal(evaluateCorrectionPolicy({ ctx: { kind: "NOPE", amountCents: 1, actor: owner, now: mins(1), original } }).decision, "deny");
 });
 
@@ -117,6 +145,7 @@ test("evaluateCorrection: invariant failure denies before policy is consulted", 
   assert.deepEqual(r.reasons, ["EXCEEDS_CAPTURED"]);
 });
 
-test("proposed default policy is flagged as unapproved", () => {
-  assert.equal(P.proposedDefaultsNotApproved, true);
+test("default policy carries the approved tiers", () => {
+  assert.deepEqual(P.kinds.REFUND_PARTIAL.tiers.map((t) => t.upToCents), [5000, 25000, null]);
+  assert.equal(P.closedPeriod.maxAgeAfterDayCloseMs, 30 * 24 * 3600_000);
 });
