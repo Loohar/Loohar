@@ -4,3 +4,4 @@ export * from "./drivers.js";
 export * from "./routing.js";
 export * from "./storage.js";
 export * from "./queue.js";
+export * from "./escpos.js";
