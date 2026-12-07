@@ -103,6 +103,45 @@ Fix: explicit field selection in `apps/api/src/routes/superAdmin.js` (actor: id,
 - **Provisioning:** the staging administrators were created with the SQL scripts you ran; sample and automation accounts exist until cleaned up.
 - **Cause of #2** is unproven (above).
 
+## Hosted certification of release candidate `4c4f0fe` (staging, 2026-12-07)
+
+Candidate: API and web both at `4c4f0fe0a33bdd2334b2149ce11f2028078b3794` (staging API `srv-d9n15gh42hec73emor9g`; web deployment `dpl_C1dvLAVD7pVj3ZudKHdU9FC1tRa5`, branch `staging-web`). Production unchanged at `e554a2f96209a497b940ad878969409cecea12b6`. Staging was not redeployed during certification. Test tooling committed after `4c4f0fe` (suite and scripts only, no product code) is listed in the git log of `loohar-staging-rc-1`. Accounts: fresh short-lived administrators (run ids `609991`, `59f8d0`, `609b6b`) and tenants A, B and C. Evidence: `Evidence/super-admin-certification-2026-12-03/browser/` (sanitized JSON and screenshots; failure screenshots are `screens/failure-*`).
+
+Counts are per run and are not summed. Original failures are kept; root cause and retest are separate rows.
+
+| Run | Passed | Failed | Skipped | Unverified | Notes |
+|---|---|---|---|---|---|
+| Browser run B (07:20 UTC, 36 scenarios) | 33 | 2 | 0 | 1 | Failed: BR-09b, BR-10. Unverified: BR-18c (run separately). |
+| Browser run C (07:37, 36 scenarios, stable auditor) | 31 | 1 | 2 | 2 | Failed: BR-10 (same cause). BR-04a and BR-18b skipped (single-use browser auditor consumed by run B). BR-09b recorded unverified by design (below). BR-12 did not run because it sits in the BR-10 block. |
+| Browser run D (08:02, 37 scenarios, stable auditor) | 33 | 0 | 2 | 2 | BR-10, BR-12, BR-13b, BR-14 pass. An earlier launch of run D aborted at start because of a key-handling defect in the suite (1 scenario recorded; log kept as `browser-cert-rc4c-runD-aborted.log`). |
+| BR-18c dedicated expiry test (07:20 to 07:57) | 1 | 0 | 0 | 0 | Pass, in the hosted browser. |
+| BR-09b dedicated 30-minute support-session test (07:53 to 08:24) | 1 | 0 | 0 | 0 | Pass, in the hosted browser, genuine 30-minute session. |
+| Approval concurrency (`staging-approvals-concurrency-e2e.mjs`) | 13 | 0 | 0 | 0 | API level; not browser evidence. |
+| Isolation probes (`staging-isolation-probe.mjs`) | 7 | 1 | 0 | 0 | ISO-04 fails: the web has no real Content-Security-Policy (V-006, open). |
+| Full local CI at exactly `4c4f0fe` | 38 | 0 | 0 | 0 | Local copy of the CI workflow (prisma, lint, security scan, build, unit suite, 32 database suites, production audit). Not a GitHub Actions run. |
+
+### Failures, root causes and retests
+
+| Original failure | Root cause | Classification | Retest |
+|---|---|---|---|
+| BR-10 in runs B and C: `locator.selectOption` timed out | The test selected the Role field with an exact-name match. The field's accessible name includes its own option text, so the name is never exactly "Role". Reproduced with identical markup: exact match finds 0 elements, the visible-label match finds 1. The failure screenshot shows the form working (Action chosen, target filled) and earlier self-approval requests with Approve disabled. | Suite defect. No product defect. No control was loosened. | Run D: BR-10 pass (requester's Approve disabled; auditor cannot request or approve; second owner approves; status APPROVED by a different administrator). BR-12 also passes in run D. |
+| BR-09b in run B: token never refused within 480 s | The screen offers no duration choice and the default session is 30 minutes. The test waited 8 minutes. | Suite defect (impossible wait). | Runs C and D record BR-09b as unverified. The dedicated 30-minute test passes (below). |
+| Run D first launch aborted | Re-running with the stable auditor tried to enrol an already enrolled account. | Suite defect. | Fixed; run D completed. |
+
+### Scenarios that passed in a dedicated test
+
+- **BR-18c (browser):** after 16.5 minutes the original access token was refused (401) while the open screen kept working through a silent refresh with a new token; after the account's expiry the API refused it (401), the screen showed no admin data, and sign-in was refused (403).
+- **BR-09b (browser, real 30-minute session):** session length 30 minutes; tenant data returned 200 while active and 401 after expiry; the support banner was gone; the browser ended on the sign-in screen. Caveats: the token was refused 3 seconds before the stated expiry (earlier, not later); the "administrator token afterwards 401" figure is not evidence, because that access token was already older than its 15-minute life.
+- **Approval concurrency (API):** self-approval refused (403); Technical Support and Auditor refused; refused attempts left the request pending; six simultaneous approvals gave exactly one success; approve and reject at the same moment gave exactly one decision; a decided request cannot be decided again (409); the audit log holds one request entry and one decision entry per request, naming the right administrators; refused approvers left no decision entry.
+
+### Skipped, unverified and not run
+
+- **Skipped:** BR-04a and BR-18b in runs C and D. Both use the single-use browser auditor, which run B consumed. Their results are in run B.
+- **Not run in this phase (unverified):** the full API suite (`staging-admin-e2e.mjs`) on `4c4f0fe`, because its short-lived account expired at 08:01 UTC and fresh accounts need a SQL step by the owner; the account-expiry boundary and revocation suite, which needs its own fresh accounts. Their last results are the 2026-12-04 runs above on `5dae33d`.
+- **Enrolment enforcement for owner accounts:** the owner accounts were enrolled by the browser suite through the normal API, so the first-sign-in enforcement check in the API suite cannot be repeated for them.
+- **Unverified items outside this run:** Render environment values (`EMAIL_PROVIDER`, `SMS_PROVIDER`, Stripe key mode) are not readable by engineering; the historical sign-ins in the security incident register are not confirmed by the owner.
+- **Hosted isolation:** see `docs/security/STAGING_ISOLATION.md` (CORS verified live, robots and noindex verified live, CSP not met).
+
 ## Cleanup of temporary administrator accounts
 
 Not yet run. It needs your action in the staging Supabase SQL editor:
