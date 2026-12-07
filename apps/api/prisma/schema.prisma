@@ -2102,3 +2102,107 @@ model PaymentReconciliationRecord {
   @@index([restaurantId])
   @@index([status])
 }
+
+// Financial correction ledger (migration 20261209090000_financial_correction_ledger). Append-only: database
+// triggers allow only status progression. No relations on purpose, so history survives tenant removal.
+model FinancialCorrectionEntry {
+  id                   String    @id @default(cuid())
+  restaurantId         String
+  locationId           String?
+  kind                 String
+  orderId              String?
+  orderPaymentId       String?
+  legacyPaymentId      String?
+  orderLineId          String?
+  supersedesEntryId    String?
+  legacyCorrectionId   String?   @unique
+  refundId             String?
+  cashLedgerEntryId    String?
+  cashDrawerSessionId  String?
+  shiftId              String?
+  deviceId             String?
+  provider             String?
+  providerReference    String?
+  idempotencyKeyHash   String    @unique
+  requestHash          String
+  reasonCode           String
+  reasonNote           String?
+  amountCents          Int
+  taxDeltaCents        Int       @default(0)
+  tipDeltaCents        Int       @default(0)
+  feeDeltaCents        Int       @default(0)
+  beforeJson           Json
+  afterJson            Json
+  tender               String?
+  refundTender         String?
+  status               String    @default("COMPLETED")
+  policyVersion        String
+  policySnapshotJson   Json?
+  approvalIdsJson      Json?
+  businessDate         DateTime  @db.Date
+  postedBusinessDate   DateTime  @db.Date
+  periodClosedAtCreate Boolean   @default(false)
+  actorType            String    @default("STAFF")
+  actorRole            String?
+  createdByUserId      String?
+  createdAt            DateTime  @default(now())
+  completedAt          DateTime?
+
+  @@index([orderPaymentId, createdAt])
+  @@index([orderId, createdAt])
+  @@index([restaurantId, postedBusinessDate])
+  @@index([cashDrawerSessionId])
+}
+
+model FinancialCorrectionApproval {
+  id                String    @id @default(cuid())
+  restaurantId      String
+  requestHash       String
+  kind              String
+  orderPaymentId    String?
+  orderId           String?
+  amountCents       Int
+  requestedByUserId String
+  approverUserId    String
+  approverRole      String
+  deviceId          String?
+  note              String?
+  expiresAt         DateTime
+  consumedByEntryId String?
+  createdAt         DateTime  @default(now())
+
+  @@unique([requestHash, approverUserId])
+  @@index([restaurantId, createdAt])
+}
+
+model FinancialCorrectionPolicy {
+  id              String   @id @default(cuid())
+  restaurantId    String
+  version         Int
+  policyJson      Json
+  effectiveFrom   DateTime
+  createdByUserId String
+  createdAt       DateTime @default(now())
+
+  @@unique([restaurantId, version])
+}
+
+model BusinessDayClose {
+  id                   String   @id @default(cuid())
+  restaurantId         String
+  locationKey          String   @default("")
+  locationId           String?
+  businessDate         DateTime @db.Date
+  timeZone             String
+  closedByUserId       String
+  closedAt             DateTime @default(now())
+  totalsJson           Json
+  reconciliationJson   Json
+  discrepancyCents     Int      @default(0)
+  discrepancyNote      String?
+  acknowledgedByUserId String?
+  totalsHash           String
+
+  @@unique([restaurantId, locationKey, businessDate])
+  @@index([restaurantId, businessDate])
+}
