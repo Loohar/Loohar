@@ -1,9 +1,12 @@
 # Financial corrections, refunds and tip adjustments: design
 
-Status: DESIGN AND TEST PREPARATION ONLY. Nothing here changes running behaviour. The policy engine
-(`apps/api/src/services/financialCorrectionPolicy.js`) is not called by any route, and the migration
-(`docs/pos/financial_corrections_append_only.draft.sql`) is not in `prisma/migrations` and has not been
-applied anywhere. Every threshold is a PROPOSED DEFAULT pending the owner decisions in the last section.
+Status: the owner approved this direction (subject to production acceptance). The ledger, policy engine,
+approvals, cash and card refund wiring, tip-route fix, owner notifications and business-day close are
+implemented on branch `loohar-financial-corrections` and tested against a throwaway local database.
+Nothing has been applied to any hosted database, pushed or deployed. Migration:
+`apps/api/prisma/migrations/20261209090000_financial_correction_ledger` (device branch uses
+`20261208090000`). Section 13 lists exactly what is implemented, tested, verified against official
+documentation and still unverified or unimplemented.
 
 ## 1. Current behaviour and gaps (at commit d9772ff)
 
@@ -56,32 +59,32 @@ Implemented and tested in `checkCorrectionInvariants`:
 - Refunds return to the original tender only (when so configured).
 - Every correction has an idempotency key and a listed reason code.
 - Drawer movement: a cash refund requires an open drawer holding enough cash (existing check), and the ledger entry equals the correction amount.
-- Defence in depth in the database: a deferred constraint trigger recomputes the sum at commit (draft SQL), because application locks can be bypassed by a future code path.
+- Defence in depth in the database: a deferred constraint trigger recomputes the sum at commit (migration), because application locks can be bypassed by a future code path.
 
 Conservation check for reports: `original captured + sum(signed corrections) = net collected`, and `sum(tax deltas) + sum(tip deltas) + sum(fee deltas) + sales delta = amount delta`.
 
-## 4. Processor constraints (verified against official documentation)
+## 4. Processor constraints (re-verified against official documentation on 2026-12-07)
 
-Stripe (Connect), docs.stripe.com/refunds, fetched during this work:
+Only rules confirmed below are encoded in `apps/api/src/services/processorCorrectionRules.js`; everything else
+returns "unsupported" and is refused.
 
-- Several refunds may be issued against one charge, but the total cannot exceed the original charge amount.
-- Refunds go only to the original payment method; they cannot be redirected.
-- If the PaymentIntent is `requires_capture` (authorized, not captured), the charge cannot be refunded; the PaymentIntent must be canceled instead. A succeeded PaymentIntent cannot be canceled. So "void" and "refund" are different provider calls and the correction kind must select the call from the payment state.
-- Refunds issued shortly after the charge may be processed as a reversal (the charge disappears from the statement); `destination_details.card.type = "reversal"` tells which.
-- Refunds can be `pending` and later fail (`refund.failed`, up to 30 days; pending up to 45 days for insufficient balance). A failed refund must release the reserved amount via a new status entry, not by deleting the row (existing design already counts only `PENDING`/`SUCCEEDED`).
-- Card refunds can be canceled only from the Dashboard within about 30 minutes; not by API. The platform should treat a submitted refund as final.
-- Connect: refunds on direct charges debit the connected account; on destination charges they debit the platform and transfers may need reversing. The existing `applicationFeeRefundedCents` and `transferReversedCents` columns exist for this. Which charge type Loohar uses must be confirmed before processing corrections.
-- Stripe's processing fee is not returned on refund.
-- Overcapture (docs.stripe.com/payments/overcapture): capturing above the authorized amount is limited to online card payments, IC+ pricing accounts, specific brands, and a percent cap by network and merchant category; for US restaurants Visa and Mastercard +30%, Discover +20%, Amex +30% (20% for debit and prepaid). It requires `request_overcapture=if_available` at confirmation and checking `maximum_amount_capturable`. It does not apply to in-person (Terminal) payments, which use Stripe's tipping features. I could not retrieve the Terminal tipping page (404 on the URL tried), so Terminal tip-adjust rules are UNVERIFIED and need a second look.
-- The proposed `maxPercentOverAuthorized: 20` is a conservative placeholder, not a verified universal rule; the real ceiling must be read from `maximum_amount_capturable` per payment at runtime.
+Stripe (Connect)
+- Refunds, https://docs.stripe.com/refunds. Several refunds may be issued against one charge but the total cannot exceed the original charge. Refunds go only to the original payment method. A `requires_capture` (authorized, uncaptured) payment cannot be refunded; the PaymentIntent must be canceled, and a succeeded PaymentIntent cannot be canceled. Early refunds may be processed as a reversal (`destination_details.card.type = "reversal"`). Refunds can be pending and later fail (`refund.failed`; pending up to 45 days for insufficient balance; failed refund funds return within up to 30 days). Card refund cancellation is Dashboard only, within about 30 minutes, so a submitted refund is treated as final. Stripe's processing fee is not returned. Connect: direct-charge refunds debit the connected account; destination-charge refunds debit the platform and transfers may need reversing. The page states no fixed refund age limit.
+- Authorization and capture, https://docs.stripe.com/payments/place-a-hold-on-a-payment-method. Card holds last 7 days online (Visa MIT 5 days); in person Visa 5 days, Mastercard, American Express and Discover 2 days. A partial capture releases the remainder, and most payments allow one capture only.
+- Overcapture (online card payments), https://docs.stripe.com/payments/overcapture. Capturing above the authorization is limited to online card payments on IC+ pricing, request `request_overcapture=if_available` at confirmation, and read `maximum_amount_capturable` from the charge. Percent caps by network and merchant category (US restaurants: Visa +30%, Mastercard +30% for US-issued cards, American Express +30% (20% for debit and prepaid), Discover +20%).
+- In-person tips (Terminal), https://docs.stripe.com/terminal/features/collecting-tips/overview and https://docs.stripe.com/terminal/features/collecting-tips/on-receipt. On-receipt tipping is US only, needs `capture_method=manual`, an eligible restaurant category and Visa, Mastercard, American Express or Discover; the tip is added through overcapture at capture time, limited to 50% of the authorized amount or 50 USD, whichever is greater (check `overcapture_supported`). On-reader tipping includes the tip before authorization. A mandatory tip must be in the original amount. After capture there is no documented way to add a tip.
 
-Authorize.net, developer.authorize.net payment transactions reference:
+Authorize.net, https://developer.authorize.net/api/reference/features/payment-transactions.html
+- Void: "The transaction specified in the refTransId element is canceled before settlement." and "Once a transaction settles, it cannot be voided."
+- Refund (`refundTransaction`): settled transactions only; "By default, the merchant can refund a settled transaction within 180 days of settlement."; credits "in amounts up to the original capture amount"; partial refunds are therefore allowed.
+- Prior authorization capture: the authorization must be within 30 days and not expired; "Only one Prior Authorization Capture request can be submitted"; the amount may be less than or equal to the authorization ("If no amount is submitted, Authorize.net settles the transaction for the original authorization amount.").
+- The page does not mention tips or restaurant tip adjustment. A search of developer.authorize.net and support.authorize.net found no documented tip-adjust field; community posts (https://community.developer.authorize.net/t5/Integration-and-Testing/prior-auth-and-capture-with-higher-amount-than-the-original/m-p/29728) report that capturing more than the authorization is rejected. That is a community report, not documentation: a tip above the authorization on Authorize.net is UNVERIFIED and refused by the engine.
 
-- Void cancels a transaction before settlement; a settled transaction cannot be voided.
-- Refund (`refundTransaction`) applies only to settled transactions, creates a new transaction, and may be for any amount up to the settled amount (partial allowed). The reference states a 180 day window after settlement.
-- `priorAuthCaptureTransaction` captures a prior authorization (must be within 30 days, not already captured) for an amount less than or equal to the authorized amount; only one capture per authorization.
-- Tips: the official page says nothing on tip adjustment. Developer-forum posts (community.developer.authorize.net, 2017, and community.developer.cybersource.com) report that capture above the authorized amount is rejected, that a staff member said tip-after-authorization is supported only with certain processors (TSYS named), and that restaurants authorize a buffer and capture less. These are community statements and UNVERIFIED against current documentation; confirm with the processor before promising tip adjustment on Authorize.net.
-- Consequence for the design: for Authorize.net the safe tip path is "authorize with buffer, then partial capture"; "raise a tip after capture" must be denied by the invariant engine unless the owner confirms processor support.
+Consequences encoded in the code
+- Void or full refund: Stripe `requires_capture` selects "cancel the PaymentIntent"; `succeeded` selects "create refund". Authorize.net unsettled selects void, settled selects refund.
+- A card tip cannot be raised after capture or settlement (verified for both processors). Before capture, a total above the authorization is accepted only if the processor reported a ceiling for that payment (`processorCeilingCents`); there is no universal percentage. The earlier placeholder of +20% was removed.
+- Refund windows: only Authorize.net's 180 days is documented. The configurable 30 day post-close window is a Loohar policy, and processor limits can be shorter than a restaurant's setting.
+- NOT implemented: the Stripe cancel call for uncaptured card payments, Stripe overcapture/tip capture, and any Authorize.net operation (no Authorize.net client exists in this codebase).
 
 ## 5. Closed-day and closed-shift policy options
 
@@ -96,7 +99,7 @@ Recommendation: A+C combined (post in current period, elevated approval after cl
 
 ## 6. Configurable approval thresholds (data model)
 
-`FinancialCorrectionPolicy` (draft SQL): per restaurant, versioned, `policyJson`, `effectiveFrom`. The decision stores `policyVersion` and a snapshot. Shape (see `PROPOSED_DEFAULT_POLICY`):
+`FinancialCorrectionPolicy` (migration): per restaurant, versioned, `policyJson`, `effectiveFrom`. The decision stores `policyVersion` and a snapshot. Shape (see `DEFAULT_POLICY`):
 
 - `kinds[kind]`: `actorMinRole`, `tiers[] {upToCents|null, requires: NONE|MANAGER|OWNER, approvals: count}`, `selfApprovalBan`, `maxAgeMs` after the original payment.
 - `closedPeriod`: `afterShiftClose`, `afterDayClose` (`deny` | `owner_with_approval` | `same_as_open`), `maxAgeAfterDayCloseMs`.
@@ -120,7 +123,7 @@ Approval record: `FinancialCorrectionApproval` rows (approver, role, device, dec
 Options:
 
 1. Application-level only (today): simple, but a bug, a migration or a direct DB user can alter history.
-2. Database triggers (proposed in draft SQL): `BEFORE UPDATE OR DELETE` blocks changes except status progression columns; `TRUNCATE` blocked; deferred constraint trigger enforces the over-correction sum. Cost: Prisma `updateMany` of blocked columns raises errors that must be translated; migrations that backfill need `ALTER TABLE ... DISABLE TRIGGER` (a privileged, auditable step); a superuser can still drop triggers, so also restrict the application database role via `GRANT`/`REVOKE` (column-level UPDATE).
+2. Database triggers (implemented in the migration and tested locally): `BEFORE UPDATE OR DELETE` blocks changes except status progression columns; `TRUNCATE` blocked; an insert trigger that locks the payment row enforces the over-correction sum (not deferred, see section 13). Cost: Prisma `updateMany` of blocked columns raises errors that must be translated; migrations that backfill need `ALTER TABLE ... DISABLE TRIGGER` (a privileged, auditable step); a superuser can still drop triggers, so also restrict the application database role via `GRANT`/`REVOKE` (column-level UPDATE).
 3. Hash chain: each row stores `prevHash` and `rowHash` per restaurant, verified by a nightly job; detects tampering by privileged users. More complexity; recommended as phase 2.
 4. Write-once export: nightly copy of corrections to object storage with object lock. Outside the database trust boundary; operations decision.
 
@@ -134,8 +137,8 @@ Recommendation: 1 + 2 now, 3 later. Every correction also writes an `AuditLog` r
 
 ## 10. Migration plan from the existing `FinancialCorrection` table
 
-1. Expand: create the new tables, enums and triggers (draft SQL), no code change. Reviewed and applied to a throwaway database first.
-2. Dual write: new correction flows write the new entry and keep writing the legacy `FinancialCorrection` and `RestaurantRefund` rows for the same event (the legacy `idempotencyKey` hash is reused so replays match).
+1. Expand: create the new tables and triggers (migration `20261209090000_financial_correction_ledger`). Reviewed and applied to a throwaway database first.
+2. Dual write (in place for cash refunds and card refunds): new correction flows write the new entry and keep writing the legacy `FinancialCorrection` and `RestaurantRefund` rows for the same event (the legacy `idempotencyKey` hash is reused so replays match).
 3. Backfill: copy legacy rows with `legacyCorrectionId`: `VOID_ENTERED_IN_ERROR` to `VOID`, `DUPLICATE_PAYMENT` to `REFUND_FULL`, both note kinds to `NOTE`. Missing fields use explicit sentinels (`reasonCode = 'LEGACY'`, `policyVersion = 'LEGACY'`, empty approvers). `beforeJson` from `metadataJson.originalStatus`. `businessDate` from the order, restaurant time zone.
 4. Verify: row counts and per-payment sums equal `RestaurantRefund` totals; report differences, no automatic fixes.
 5. Switch reads (reports, receipts, refundable balance) to the new ledger behind a flag; compare for a period.
@@ -162,51 +165,69 @@ Open: whether `RestaurantRefund` stays the provider-facing record (recommended: 
 | Stolen device | Refund from lost tablet | Existing device verification plus shift requirement; revoke device kills sessions |
 | Log tampering/noise | Metadata with PII | No card data stored; reasons are free text, length-limited, not rendered unescaped |
 
-## 12. Test preparation delivered
+## 12. Tests
 
-- `apps/api/src/services/financialCorrectionPolicy.js`: pure invariants and policy evaluation, with `PROPOSED_DEFAULT_POLICY` clearly marked.
-- `scripts/financial-correction-policy-test.mjs` (14 tests, `npm run test:financial-correction-policy`).
-- Still to write when implemented: DB tests for the draft SQL on a throwaway database (trigger blocks update and delete, deferred sum rejects over-refund, concurrent refunds), route tests for approval flow, report tests for conservation, and tenant isolation cases.
+See section 13 for the list and results. Still to write: report conservation tests (sales plus corrections equal net) against real day data, cross-tenant cases for the approval and business-day routes, and tests against the hosted-like staging database (not run: out of scope).
 
-## DECISIONS REQUIRED FROM THE OWNER
+## 13. Implementation status
 
-Each item lists options, recommendation and consequences. The proposed defaults in code are placeholders until these are answered.
+Implemented (branch `loohar-financial-corrections`):
+- Append-only ledger tables, triggers and the approval, policy and business-day tables (migration `20261209090000_financial_correction_ledger`; no foreign keys by design, see the migration header).
+- `financialCorrectionPolicy.js` (pure engine, approved tiers as configurable defaults), `correctionLedgerService.js`, `correctionAuthorizationService.js` (policy gate, approvals bound to the exact request, owner step-up), `correctionNotificationService.js`, `businessDayService.js`, `tipAdjustmentService.js`, `processorCorrectionRules.js`.
+- Customer tip route `PATCH /orders/:orderId/tip`: one transaction under a row lock writes the order change, the audit rows and a `TIP_ADJUSTMENT` ledger entry (reason `CUSTOMER_TIP_CHOICE`, actor type `CUSTOMER_TOKEN`, before and after). Paid or settled orders, card orders and orders on a closed business day are refused. The order total is still updated in place before payment, now never without a ledger entry.
+- Cash refunds (`POST /pos/payments/cash/refund`) and card refunds (`POST /order-payments/refund`): reason code required, policy decision before anything is written, ledger entry in the same transaction, approvals consumed once, owner notifications after commit. Card entries start `PROCESSING` and follow the provider outcome (response, webhook, sweep).
+- Approval endpoints: `POST /pos/corrections/approvals` and `POST /order-payments/refund-approvals`.
+- Business day: `GET /pos/business-day/:date`, `POST /pos/business-day/:date/close`.
+- The legacy `FinancialCorrection` and `RestaurantRefund` rows are still written (dual write); reports have not been switched to the ledger.
 
-1. Approval thresholds in dollars by role
-   - Options: (a) flat per role limit; (b) tiers per kind as proposed; (c) one global manager limit.
-   - Recommendation: (b). Proposed (not approved): staff void up to $25 alone; refunds up to $50 by a manager alone; $50 to $200 one manager approval; above $200 two approvers including an owner; tip changes above $20 need a manager; cash and payment method corrections need an owner above $20.
-   - Consequence: low limits slow service at busy times; high limits widen fraud exposure.
-2. Who may correct after day close
-   - Options: nobody; owner only; owner plus second approver.
-   - Recommendation: owner plus the normal approvals (`owner_with_approval`).
-   - Consequence: "nobody" forces off-system adjustments that break the audit trail.
-3. How long after close
-   - Options: 7 days, 30 days, 90 days, unlimited for owner.
-   - Recommendation: 30 days after day close, and 90 days after the sale for refunds (Authorize.net window is 180 days from settlement; Stripe has no fixed window in the refund page we read, but issuers limit it).
-   - Consequence: chargeback-related adjustments may need an exception beyond the limit.
-4. Manager self-approval below a threshold
-   - Options: always banned; allowed below $X; allowed for tip changes only.
-   - Recommendation: banned everywhere, including owners acting alone above the lowest tier (small corrections need no approval anyway).
-   - Consequence: a solo owner-operator cannot approve their own large refund; they need a second authorised person or a documented exception setting (an "owner solo mode" would be a policy flag).
-5. Tip adjustment window
-   - Options: same shift; 24h; until settlement; until batch close.
-   - Recommendation: until the earlier of settlement or 24h, card tips raised only within the processor ceiling; lowering allowed through partial refund later.
-   - Consequence: Authorize.net tip raise depends on processor support that is unverified; may need buffer-and-partial-capture.
-6. Cash vs card handling
-   - Options: cash refunds only for cash sales and drawer must hold cash (today); allow cash refund of card sale (not recommended).
-   - Recommendation: keep the current separation; card corrections go through the processor; a cash correction is only a drawer fix.
-   - Consequence: customers wanting cash for a card sale are refused.
-7. Refund to original tender only
-   - Options: strict; strict with owner-approved exception (store credit, gift card).
-   - Recommendation: strict, exceptions out of scope for now.
-   - Consequence: lost-card cases rely on issuer handling; Stripe itself cannot redirect refunds.
-8. Reason code list
-   - Proposed: ENTERED_IN_ERROR, DUPLICATE_PAYMENT, CUSTOMER_COMPLAINT, ITEM_UNAVAILABLE, WRONG_TENDER, TIP_CORRECTION, CASH_COUNT_ERROR, CHARGEBACK, OTHER_WITH_NOTE.
-   - Options: fixed global list; per-restaurant editable list with a locked core.
-   - Recommendation: global core plus per-restaurant extras, free text required for OTHER.
-   - Consequence: more codes give better reporting but slower entry.
-9. Notification rules
-   - Options: none; owner email/push for every correction above a tier; daily digest; real-time for after-close and chargeback adjustments.
-   - Recommendation: real-time to owner for anything needing approval or after close; daily digest of all corrections with refund rate per staff member.
-   - Consequence: noise versus visibility; message content must not include customer card data.
-9a. Other items needing a decision: whether to add a business-day close (needed for Z reports), whether `RestaurantRefund` stays provider-facing, whether to add a hash chain, and whether to block `AuditLog` updates and deletes globally.
+Tested (local throwaway PostgreSQL only; all passing at the final commit):
+- `npm run test:financial-correction-policy` (16), `test:processor-correction-rules` (4), `test:financial-correction-ledger-db` (6), `test:financial-correction-policy-db` (7), plus regression runs of `pos-cash-lifecycle-db-test` (30), `refund-idempotency-db-test` (12), `refund-reconciliation-db-test` (6), `stripe-webhook-hardening-db-test` (12), `authz-money-hardening-db-test` (7) and `schema-migration-drift-db-test` (PASS).
+- Database behaviour verified locally: updates, deletes and truncate refused, status final once, over-correction refused under concurrency, approvals single use.
+
+Verified against official documentation: section 4 (cited).
+
+Unverified or not implemented:
+- Not applied to any hosted database; not exercised against real Stripe or Authorize.net.
+- Stripe cancel-uncaptured-payment call, Stripe overcapture and Terminal on-receipt tip capture, all Authorize.net operations: not implemented. Authorize.net tip adjustment: unverified, refused.
+- Prisma 5.22 did not raise an error for a failing deferred constraint trigger at COMMIT in an interactive transaction (observed locally: the transaction rolled back silently). The over-correction trigger is therefore not deferred; it takes the payment row lock and checks on every insert. Other code that relies on deferred constraints should be reviewed.
+- Refunds made outside Loohar (Stripe Dashboard) are still mirrored into `RestaurantRefund` only; they have no ledger entry and show up as an unledgered difference in the business-day reconciliation.
+- Web screens for the approval flow, reason-code picker and business-day close are not built. The existing refund buttons send `OTHER_WITH_NOTE` with the typed reason, and a refund that needs approval shows the API message.
+- Role mapping assumption: `TENANT_OWNER` and `RESTAURANT_OWNER` are owners; `RESTAURANT_ADMIN` and `RESTAURANT_MANAGER` are managers; `SUPER_ADMIN` is denied for restaurant refunds (it could previously refund cards through `/order-payments/refund`).
+- Owner step-up uses the session's MFA time (`sessionMfaVerifiedAt`, default window 10 minutes, `FINANCE_STEP_UP_MINUTES`) or an `mfaCode` sent with the approval. Owners without MFA enrolled never have step-up.
+- Approvals expire after 15 minutes (`FINANCE_APPROVAL_MINUTES`).
+- Per-restaurant policy rows (`FinancialCorrectionPolicy`) are read but there is no screen or route to write them.
+- Chargeback adjustments, payment-method corrections and cash corrections have policy rules but no route yet.
+- Hash chain, off-box export and a block on `AuditLog` updates are not implemented.
+
+## 14. Files that overlap with other branches
+
+Expect merge conflicts or semantic overlap in:
+- `apps/api/prisma/schema.prisma`: only appended models at the end of the file (no edits to existing models, no relations), which merges cleanly unless another branch also appends.
+- `apps/api/src/routes/pos.js`: new imports, two extra fields in the cash refund call, and three new routes (approvals, business-day preview and close) inserted before `/corrections/note`.
+- `apps/web/src/App.jsx`: two refund requests gained a `reasonCode` field (lines near `refundCashSale` and `refundPayment`).
+- `package.json`: four new `test:*` scripts after `test:refund-idempotency` (not added to the aggregate `test`).
+- Also touched: `apps/api/src/routes/orders.js` (tip route), `apps/api/src/routes/orderPayments.js` (refund schema and approvals route), `apps/api/src/modules/orderPayments/orderPaymentService.js` and `refundSweep.js` (refund path and status sync), `apps/api/src/services/cashRefundService.js`, `apps/api/src/services/notificationService.js` (one `finance_alert` template branch), `apps/api/src/middleware/errorHandler.js` (passes `error.publicDetails` on 4xx), and the tests `scripts/pos-cash-lifecycle-db-test.mjs`, `scripts/refund-idempotency-db-test.mjs`, `scripts/certify-pilot-staging.mjs` (reason code added to refund calls).
+- Migration ordering: this branch is `20261209090000`; the device branch is `20261208090000`. Neither touches the other's tables.
+
+## DECISIONS REQUIRED FROM THE OWNER (approved direction and what is still open)
+
+Approved by the owner (subject to production acceptance) and implemented as configurable defaults:
+1. Manager refunds up to $50 alone. Above $50 up to $250: an owner with step-up (an owner acting alone needs a fresh step-up; a manager needs an owner approval). Above $250: two independent approvers, at least one an owner with step-up; the actor does not count as an approver.
+2. No self-approval where independent approval applies (approvals by the actor are ignored by the engine and refused when created).
+3. Reason code on every correction (list in `DEFAULT_POLICY.reasonCodes`).
+4. Closed-day corrections need an owner, with step-up, on top of the amount tier; 30 days after day close, configurable (`closedPeriod.maxAgeAfterDayCloseMs`), subject to processor and legal limits.
+5. Original transactions preserved; append-only ledger.
+6. Owner notifications for refunds over $100 (`notify.refundOverCents`, proposed), any closed-day correction, chargeback adjustments, more than 5 refunds per employee in 24 hours (proposed) and day closes with an acknowledged difference.
+7. Cash and card refunds handled separately: a cash refund only for a cash sale from the open drawer; a card refund only through the processor to the same card.
+8. Business-day closing with reconciliation.
+
+Still open and needing an owner decision:
+- Notification thresholds ($100 and 5 per day are my proposals) and recipients beyond owners.
+- Whether the actor may count as one of the two approvers above $250. Today they may not, so a restaurant with a single owner and no other approver cannot refund above $250. Options: allow owner plus one other; allow an "owner solo mode" policy flag; keep strict. Recommendation: allow a policy flag per restaurant, default strict.
+- Whether `RESTAURANT_ADMIN` counts as an owner (today a manager) and whether platform administrators may ever refund restaurant cards (today denied).
+- Tip adjustment window and approval after payment (today staff tip corrections have a rule but no route; the customer can change only before payment).
+- Void tiers (today the same as refunds, 24 hours, manager minimum) and cash correction and payment-method correction tiers.
+- Per-restaurant policy editing: who may change thresholds, and whether changes themselves need approval.
+- Whether a business day close should be mandatory and who closes it automatically if nobody does.
+- Retention period for ledger rows and approvals.
+- Refund to a different tender (store credit, gift card): out of scope, currently never allowed.
