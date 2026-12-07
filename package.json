@@ -8,7 +8,8 @@
     "apps/web",
     "apps/mobile/pos",
     "apps/mobile/driver",
-    "apps/mobile/restaurant"
+    "apps/mobile/restaurant",
+    "apps/mobile/customer"
   ],
   "scripts": {
     "dev": "node scripts/run-scripts.mjs --parallel dev:api dev:web",
@@ -280,6 +281,7 @@
     "build:android": "node scripts/build-android-apps.mjs",
     "publish:android-download": "node scripts/publish-android-download.mjs",
     "test:native-app-update": "node --test scripts/native-app-update-test.mjs",
+    "test:customer-app": "node --test scripts/customer-app-test.mjs",
     "android:keystore": "node scripts/android-keystore.mjs",
     "test:pos-closed-shift-cash-db": "node --test scripts/pos-closed-shift-cash-db-test.mjs",
     "test:pos-cash-lifecycle-db": "node --experimental-test-module-mocks --test scripts/pos-cash-lifecycle-db-test.mjs",
