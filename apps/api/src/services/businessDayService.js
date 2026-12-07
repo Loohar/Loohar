@@ -112,10 +112,10 @@ export async function closeBusinessDay({ restaurantId, user, businessDate, locat
   const existing = await client.businessDayClose.findFirst({ where: { restaurantId, businessDate: day, locationKey } });
   if (existing) return { close: existing, replayed: true };
   const { totals, reconciliation } = await collect({ client, restaurantId, locationId, businessDate, timeZone });
-  if (reconciliation.blockers.length) throw httpError("Close the open drawers and shifts and settle pending refunds first.", 409, { code: "BUSINESS_DAY_BLOCKED", blockers: reconciliation.blockers });
+  if (reconciliation.blockers.length) throw httpError("Close the open drawers and shifts and settle pending refunds first.", 409, { code: "BUSINESS_DAY_BLOCKED", publicDetails: { blockers: reconciliation.blockers } });
   if (reconciliation.discrepancyCents !== 0) {
-    if (role !== "OWNER") throw httpError("This day does not reconcile. An owner must review and acknowledge it.", 403, { code: "BUSINESS_DAY_DISCREPANCY_OWNER_REQUIRED", reconciliation });
-    if (!acknowledgeDiscrepancy || !discrepancyNote || String(discrepancyNote).trim().length < 3) throw httpError("Acknowledge the difference and explain it.", 409, { code: "BUSINESS_DAY_DISCREPANCY_NOTE_REQUIRED", reconciliation });
+    if (role !== "OWNER") throw httpError("This day does not reconcile. An owner must review and acknowledge it.", 403, { code: "BUSINESS_DAY_DISCREPANCY_OWNER_REQUIRED", publicDetails: { reconciliation } });
+    if (!acknowledgeDiscrepancy || !discrepancyNote || String(discrepancyNote).trim().length < 3) throw httpError("Acknowledge the difference and explain it.", 409, { code: "BUSINESS_DAY_DISCREPANCY_NOTE_REQUIRED", publicDetails: { reconciliation } });
   }
   const hash = totalsHash(totals, reconciliation);
   try {

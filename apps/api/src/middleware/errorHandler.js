@@ -125,6 +125,8 @@ export function errorHandler(error, req, res, next) {
     // The request id is, so a person can quote it and it can be found in the logs.
     error: status === 500 ? "Internal server error" : error.message,
     ...(status === 500 ? { requestId } : {}),
-    ...(status !== 500 && error.code ? { code: error.code } : {})
+    ...(status !== 500 && error.code ? { code: error.code } : {}),
+    // Structured, non-sensitive detail a caller may act on (for example the approval a correction needs).
+    ...(status !== 500 && error.publicDetails && typeof error.publicDetails === "object" ? error.publicDetails : {})
   });
 }

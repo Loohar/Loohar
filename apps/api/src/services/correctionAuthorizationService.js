@@ -76,8 +76,8 @@ export async function authorizeCorrection({ tx, restaurantId, locationId, user, 
       shiftClosedAt
     }
   });
-  if (decision.decision === DECISIONS.DENY) throw httpError(`This correction is not allowed: ${decision.reasons.join(" ")}`, 403, { code: "CORRECTION_DENIED", reasons: decision.reasons });
-  if (decision.decision === DECISIONS.NEEDS_APPROVAL) throw httpError("This correction needs approval first.", 403, { code: "CORRECTION_APPROVAL_REQUIRED", approval: decision.approval, reasons: decision.reasons, requestHash, kind, amountCents, orderPaymentId: orderPaymentId || null });
+  if (decision.decision === DECISIONS.DENY) throw httpError(`This correction is not allowed: ${decision.reasons.join(" ")}`, 403, { code: "CORRECTION_DENIED", publicDetails: { reasons: decision.reasons } });
+  if (decision.decision === DECISIONS.NEEDS_APPROVAL) throw httpError("This correction needs approval first.", 403, { code: "CORRECTION_APPROVAL_REQUIRED", publicDetails: { approval: decision.approval, reasons: decision.reasons, requestHash, kind, amountCents, orderPaymentId: orderPaymentId || null } });
   return {
     policy, decision, requestHash, businessDate, postedBusinessDate: businessDateFor(now, timeZone), periodClosedAtCreate: Boolean(dayClose),
     approvalRows: rows, timeZone, notify: decision.notify

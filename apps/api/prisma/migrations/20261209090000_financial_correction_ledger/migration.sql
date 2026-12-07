@@ -141,8 +141,10 @@ BEGIN
   IF (to_jsonb(NEW) - strip) IS DISTINCT FROM (to_jsonb(OLD) - strip) THEN
     RAISE EXCEPTION '% rows are append-only', TG_TABLE_NAME USING ERRCODE = 'integrity_constraint_violation';
   END IF;
-  IF TG_TABLE_NAME = 'FinancialCorrectionEntry' AND OLD."status" IN ('COMPLETED','FAILED','REJECTED','EXPIRED') AND NEW."status" IS DISTINCT FROM OLD."status" THEN
-    RAISE EXCEPTION 'financial correction status is final' USING ERRCODE = 'integrity_constraint_violation';
+  IF TG_TABLE_NAME = 'FinancialCorrectionEntry' THEN
+    IF OLD."status" IN ('COMPLETED','FAILED','REJECTED','EXPIRED') AND NEW."status" IS DISTINCT FROM OLD."status" THEN
+      RAISE EXCEPTION 'financial correction status is final' USING ERRCODE = 'integrity_constraint_violation';
+    END IF;
   END IF;
   RETURN NEW;
 END $$;
