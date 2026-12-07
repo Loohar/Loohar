@@ -28,6 +28,7 @@ Active development, unattended automated testing and waiting or blocked time are
 | 2026-12-07 | 00:45-00:50 | Android signed builds and Play internal testing | Verified agent result: manifest hardening (no backup, no cleartext, narrow file sharing), staging/production host guard, readiness and Play internal testing documents; one unsigned POS build | not measured | 11 guard tests; one 15 s Gradle build | not measured | agent run about 3.9 minutes (task record) | loohar-android-release @ 000d262 | none (branch only) | Hardened, signing pending |
 | 2026-12-07 | 00:45-00:50 | Customer mobile application | Verified agent result: com.loohar.customer native shell (iOS and Android), customer-only screen boundary, customer sign-up, offline screen, native host fix, staging-only build target, architecture record | not measured | 17 unit tests run in seconds | not measured | agent run about 4 minutes (task record) | loohar-customer-app @ 9eb3c0f | none (branch only) | Repository-level build, unverified on devices |
 | 2026-12-07 | 00:45-00:50 | Enterprise device management | Verified agent result: connectivity rules and alerts, heartbeat telemetry and rate limit, restaurant device dashboard and assignment, remote-command record skeleton with kill switch, design document, draft migration (not applied) | not measured | 13 unit tests run in seconds | not measured | agent run about 4.2 minutes (task record) | loohar-device-management @ 77f95b1 | none (branch only) | Foundation built, not integrated |
+| 2026-12-07 | 00:55-01:02 | Printer routing and SUNMI | Second pass: uncertain-job handling with authorized reprint, SUNMI and ESC/POS TCP plugin skeletons, POS receipt path routed through the queue behind a default-off flag, multi-register coordination design with draft migration, T3 PRO and V3 MIX research | not measured | 35 unit tests across three files, seconds | not measured | agent run about 5.7 minutes (task record) | loohar-printer-routing @ 49b8d80 | none (branch only) | Implemented and unit-tested, not integrated beyond receipt path, not hardware verified |
 
 ## Details
 
@@ -162,4 +163,10 @@ Active development, unattended automated testing and waiting or blocked time are
 - Test results: 13/13 pass, re-run by me; migration never run; routes not exercised over HTTP; screen not rendered; alert sweep has no scheduler
 - Outstanding blockers: Owner: device credential, command permissions, alert recipients, signing key custody
 - Next action: Run DB suites and drift check on a throwaway database; render the screen
+
+### 2026-12-07 00:55-01:02: Printer routing and SUNMI
+- Files or components: apps/shared/printing, apps/mobile/pos/android printing plugins, apps/web App.jsx print path, docs/operations, apps/api/prisma/drafts
+- Test results: 20+8+7 tests pass, re-run by me; plugin Java compiled with javac only; Gradle build not yet done (agent wrongly reported no JDK 21; JDK 21 is installed); no hardware verification
+- Outstanding blockers: SUNMI SDK file after licence review; T3 PRO variant; reprint role list unchecked against API permissions
+- Next action: Gradle compile of POS project; settings and uncertain-job manager screens
 
