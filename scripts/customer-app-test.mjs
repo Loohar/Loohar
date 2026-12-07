@@ -214,3 +214,38 @@ test("inside a native app the page host is never treated as a restaurant domain"
   const body = app.slice(app.indexOf("function tenantHostRouteInfo()"), app.indexOf("function routeBaseForPublicSite"));
   assert.match(body, /if \(isNativeAppShell\(\)\) return \{ isTenantHost: false/);
 });
+
+// ---- account deletion and in-app links -----------------------------------------------------
+
+const { nativeTrackingPath } = await import("../apps/web/src/shared/customerAppRoutes.js");
+
+test("order tracking links stay inside the app", () => {
+  assert.equal(nativeTrackingPath("https://loohar-web-staging.example/app/order/ord_1?token=a%20b"), "/app/order/ord_1?token=a%20b");
+  assert.equal(nativeTrackingPath("https://evil.example/phish"), "");
+  assert.equal(nativeTrackingPath("https://x.example/app/order/a/b"), "");
+  assert.equal(nativeTrackingPath(""), "");
+});
+
+test("the delete-account screen is reachable in the app and asks for the password", () => {
+  assert.equal(customerAppRouteDecision("/customer/delete-account").allowed, true);
+  const page = read("apps/web/src/apps/customer/AccountDeletePage.jsx");
+  assert.match(page, /\/api\/customer\/me\/delete-account/);
+  assert.match(page, /type="password"/);
+  assert.match(page, /confirm: "DELETE"/);
+  const app = read("apps/web/src/App.jsx");
+  assert.match(app, /href="\/customer\/delete-account"/);
+  assert.match(app, /\/\^\\\/customer\\\/delete-account/);
+});
+
+test("the deletion API verifies the password, is throttled, and its migration is additive", () => {
+  const route = read("apps/api/src/routes/customer.js");
+  assert.match(route, /me\/delete-account", accountDeletionLimiter, forbidInSupportSession/);
+  const service = read("apps/api/src/services/customerAccountDeletionService.js");
+  assert.match(service, /bcrypt\.compare/);
+  assert.match(service, /revokeAllUserSessions/);
+  assert.match(service, /customer\.account_deleted/);
+  const migration = read("apps/api/prisma/migrations/20261211090000_customer_account_deletion/migration.sql");
+  const statements = migration.split("\n").filter((line) => line && !line.startsWith("--"));
+  assert.ok(statements.length > 0 && statements.every((line) => /^ALTER TABLE "(User|Customer)" ADD COLUMN "\w+" TIMESTAMP\(3\);$/.test(line)), "only nullable ADD COLUMN statements");
+  assert.doesNotMatch(statements.join("\n"), /\b(DROP|DELETE|UPDATE)\b/i);
+});

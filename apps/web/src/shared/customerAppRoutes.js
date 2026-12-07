@@ -52,3 +52,15 @@ export function customerAppRouteDecision(path) {
   if (first && validatePublicSlug(first).ok) return { allowed: true };
   return { allowed: false, redirectTo: CUSTOMER_APP_START_PATH };
 }
+
+// The API returns order tracking links as absolute web URLs. Inside the app, following one would
+// load the website in the app's window and strand the customer there, so keep only the in-app path
+// and token. Returns "" for anything that is not an order tracking link.
+export function nativeTrackingPath(webUrl) {
+  try {
+    const url = new globalThis.URL(String(webUrl || ""), "https://app.invalid");
+    return /^\/app\/order\/[^/]+\/?$/.test(url.pathname) ? `${url.pathname}${url.search}` : "";
+  } catch {
+    return "";
+  }
+}

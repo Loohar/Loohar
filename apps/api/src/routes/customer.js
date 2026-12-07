@@ -2,12 +2,15 @@ import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../config/prisma.js";
 import { FEATURE } from "../config/entitlements.js";
-import { authenticateAccessToken, requireAuth, requireRole } from "../middleware/auth.js";
+import { authenticateAccessToken, forbidInSupportSession, requireAuth, requireRole } from "../middleware/auth.js";
 import { assertFeatureForRestaurant } from "../middleware/entitlements.js";
 import { validate } from "../middleware/validate.js";
 import { findOrderForTracking, limitedTrackingOrder } from "../services/orderWorkflowService.js";
 import { createOrderPayment, publicOrderPaymentStatus } from "../modules/orderPayments/orderPaymentService.js";
 import { publicRestaurantProfile } from "../utils/publicRestaurant.js";
+import rateLimit from "express-rate-limit";
+import { signInSource } from "../services/auditService.js";
+import { deleteCustomerAccount } from "../services/customerAccountDeletionService.js";
 
 const router = Router();
 const statusReaderRoles = new Set(["SUPER_ADMIN", "TENANT_OWNER", "RESTAURANT_ADMIN", "RESTAURANT_OWNER", "RESTAURANT_MANAGER", "CASHIER"]);
@@ -155,6 +158,10 @@ export async function getOrderStatus(req, res, next) {
 router.get("/orders/:orderId/status", getOrderStatus);
 router.get("/sites/:slug/orders/:orderId/status", getOrderStatus);
 
+const deleteAccountSchema = z.object({
+  body: z.object({ password: z.string().min(1).max(200), confirm: z.literal("DELETE") })
+});
+
 router.use(requireAuth, requireRole("CUSTOMER"));
 
 router.get("/me/orders", async (req, res, next) => {
@@ -208,6 +215,18 @@ router.patch("/me/favorites", async (req, res, next) => {
     });
     res.json({ customer: updated });
   } catch (error) {
+    next(error);
+  }
+});
+
+// Deleting an account needs the password again. Throttled so a stolen session cannot be used to guess it.
+const accountDeletionLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 5, standardHeaders: true, legacyHeaders: false });
+router.post("/me/delete-account", accountDeletionLimiter, forbidInSupportSession, validate(deleteAccountSchema), async (req, res, next) => {
+  try {
+    const source = signInSource(req);
+    res.json(await deleteCustomerAccount({ userId: req.user.id, password: req.body.password, source: { ipAddress: source.ipAddress } }));
+  } catch (error) {
+    if (error.status && error.code) return res.status(error.status).json({ error: error.message, code: error.code });
     next(error);
   }
 });

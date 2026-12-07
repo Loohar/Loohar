@@ -282,6 +282,7 @@
     "publish:android-download": "node scripts/publish-android-download.mjs",
     "test:native-app-update": "node --test scripts/native-app-update-test.mjs",
     "test:customer-app": "node --test scripts/customer-app-test.mjs",
+    "test:customer-account-deletion-db": "node --test scripts/customer-account-deletion-db-test.mjs",
     "android:keystore": "node scripts/android-keystore.mjs",
     "test:pos-closed-shift-cash-db": "node --test scripts/pos-closed-shift-cash-db-test.mjs",
     "test:pos-cash-lifecycle-db": "node --experimental-test-module-mocks --test scripts/pos-cash-lifecycle-db-test.mjs",

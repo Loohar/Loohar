@@ -104,7 +104,8 @@ import { normalizedPosError, posCanManageSubscription } from "./shared/posErrorM
 import { otpauthQrDataUrl } from "./shared/otpauthQr.js";
 import { checkForUpdate, dismissUpdate } from "./shared/nativeAppUpdate.js";
 import { isCustomerNativeApp, isNativeApp as isNativeAppShell } from "./shared/nativeApp.js";
-import { customerAppRouteDecision } from "./shared/customerAppRoutes.js";
+import { customerAppRouteDecision, nativeTrackingPath } from "./shared/customerAppRoutes.js";
+import AccountDeletePage from "./apps/customer/AccountDeletePage.jsx";
 
 const platformNavItems = [
   { id: "admin", label: "Master Admin", icon: Shield },
@@ -3405,6 +3406,14 @@ function RestaurantAppShell({ children, user, restaurantSlug = "", activePage = 
 }
 
 function LoginStrip({ user, onLogout }) {
+  if (!user && isCustomerNativeApp()) {
+    return (
+      <div className="panel flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+        <p className="text-sm font-semibold text-slate-600">Sign in to see your orders.</p>
+        <a className="button-muted" href="/login"><LogIn size={16} />Sign in</a>
+      </div>
+    );
+  }
   if (!user) {
     return (
       <div className="panel flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
@@ -3424,6 +3433,7 @@ function LoginStrip({ user, onLogout }) {
       </div>
       <div className="flex flex-wrap gap-2">
         <a className="button-muted" href={dashboardPathFor(user)}><LayoutDashboard size={16} />Dashboard</a>
+        {user.role === "CUSTOMER" ? <a className="button-muted" href="/customer/delete-account">Delete account</a> : null}
         <button className="button-muted" type="button" onClick={onLogout}><LogOut size={18} />Logout</button>
       </div>
     </div>
@@ -15180,7 +15190,7 @@ function CustomerApp({ apiOnline, token, user, initialSlug = "demo-bistro", embe
               {orderStatus?.id ? <button className="button-muted" onClick={() => refreshStatus(orderStatus.id)}><RefreshCw size={15} />Refresh</button> : null}
             </div>
             {orderStatus ? <p className="mt-2">#{orderStatus.orderNumber} is {orderStatus.status}. Payment {paymentStatus?.status || "PENDING"}. Total {money(orderStatus.totalCents)}</p> : <p className="mt-1">Orders are created as pending payment and are confirmed after secure checkout succeeds.</p>}
-            {orderStatus?.tracking?.webUrl ? <a className="button-muted mt-3 w-full justify-center" href={orderStatus.tracking.webUrl}>Track order</a> : null}
+            {orderStatus?.tracking?.webUrl ? <a className="button-muted mt-3 w-full justify-center" href={isCustomerNativeApp() ? (nativeTrackingPath(orderStatus.tracking.webUrl) || "/customer") : orderStatus.tracking.webUrl}>Track order</a> : null}
             {paymentStatus?.provider === "STRIPE_CONNECT" && paymentStatus.status !== "PAID" ? <p className="mt-2 text-xs text-slate-500">Complete the secure payment form above, then refresh order tracking if needed.</p> : null}
           </div>
           {history.length > 0 ? (
@@ -16211,7 +16221,7 @@ export default function App() {
         <AppHeader navItems={[{ label: "Customer", icon: Store, href: "/customer", active: true }]} />
         <main className="mx-auto max-w-7xl px-4 py-6">
           <LoginStrip user={user} onLogout={logout} />
-          {apiMode === "CHECKING" || (apiOnline && authChecking) ? <AppLoadingState /> : canOpenCustomer ? <CustomerApp apiOnline={apiOnline} token={token} user={user} /> : !user ? <AccessDenied title="Please sign in to continue." loginHref={loginHrefWithReturnTo("/login")} detail="Customer login is required for this route." /> : <AccessDenied loginHref="/login" detail="This route is only for customer accounts." />}
+          {apiMode === "CHECKING" || (apiOnline && authChecking) ? <AppLoadingState /> : canOpenCustomer && /^\/customer\/delete-account\/?$/.test(initialPath) ? <AccountDeletePage user={user} token={token} onDeleted={() => { setToken(""); setRefreshToken(""); setUser(null); }} /> : canOpenCustomer ? <CustomerApp apiOnline={apiOnline} token={token} user={user} /> : !user ? <AccessDenied title="Please sign in to continue." loginHref={loginHrefWithReturnTo("/login")} detail="Customer login is required for this route." /> : <AccessDenied loginHref="/login" detail="This route is only for customer accounts." />}
         </main>
       </div>
     );
