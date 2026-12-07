@@ -151,6 +151,7 @@ const genericBody = {
 const routeBodies = new Map([
   ["/api/auth/me", { user, restaurant }],
   ["/api/restaurants/me", { user, restaurant, introductoryProgram: null }],
+  ["/api/admin/me/permissions", { role: "PLATFORM_OWNER", permissions: [], stepUpWindowMinutes: 10 }],
   ["/api/health", { ok: true, service: "api" }],
   ["/api/version", { service: "api", environment: "test", commitSha: "smoke" }]
 ]);
@@ -205,10 +206,18 @@ async function renderSurface(path, { expect: expectedText, role = "TENANT_OWNER"
     if (url.pathname.includes("/socket.io/") || url.hostname.includes("js.stripe.com")) {
       return route.fulfill({ status: 200, contentType: "application/javascript", body: "" });
     }
+    // The page sends credentials and an Authorization header, so the browser needs the exact origin, credentials and a preflight answer.
+    const cors = {
+      "Access-Control-Allow-Origin": baseUrl,
+      "Access-Control-Allow-Credentials": "true",
+      "Access-Control-Allow-Headers": "authorization, content-type, x-requested-with",
+      "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+    };
+    if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
     return route.fulfill({
       status: 200,
       contentType: "application/json",
-      headers: { "Access-Control-Allow-Origin": "*" },
+      headers: cors,
       body: JSON.stringify(bodyForPath(url.pathname))
     });
   });
