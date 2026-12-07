@@ -77,7 +77,9 @@ else await guarded("BR-04a", "an administrator without two-step cannot reach the
   rec.check("BR-04a", "an administrator without two-step cannot reach the Admin Center (enrolment is forced)", !K.auditor && !onAdmin, `stage ${r.stage}, path ${r.url}, admin content visible: ${onAdmin}`);
   // The enrolment screen shows a secret, so no screenshot is taken here.
 });
-for (const [k, label] of [["support", "support"], ["auditor", "auditor"]]) if (!K[k]) K[k] = await enrolViaApi(A[k], label);
+if (!K.support) K.support = await enrolViaApi(A.support, "support");
+// The stable (non-single-use) auditor keeps its key in the owners key file, so reruns never try to enrol an already enrolled account.
+if (!K.auditor) K.auditor = stable ? await enrolViaApi(A.auditor, "auditor", ownerKeys, ownerKeyFile) : await enrolViaApi(A.auditor, "auditor");
 
 // ---- Sessions through the real UI
 const ui = {};
