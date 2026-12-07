@@ -26,6 +26,7 @@ Active development, unattended automated testing and waiting or blocked time are
 | 2026-12-07 | 00:45-00:49 | Printer routing and SUNMI | Verified agent result: printer driver contract, routing, persistent queue (retry, duplicate prevention, crash recovery), SUNMI research and acceptance plan; not wired into POS | not measured | 17 unit tests run in seconds | not measured | agent run took about 3.4 minutes (measured by the task record); my review time not measured | loohar-printer-routing @ 0318599 | none (branch only) | Foundation complete, not integrated |
 | 2026-12-07 | 00:45-00:50 | Financial corrections design | Verified agent result: append-only correction design, processor constraints, proposed-default policy engine, draft ledger migration (not applied), owner decision list | not measured | 14 unit tests run in seconds | not measured | agent run about 3.7 minutes (task record); my review time not measured | loohar-financial-corrections @ 8d7d21e | none (branch only) | Design complete, awaiting owner decisions |
 | 2026-12-07 | 00:45-00:50 | Android signed builds and Play internal testing | Verified agent result: manifest hardening (no backup, no cleartext, narrow file sharing), staging/production host guard, readiness and Play internal testing documents; one unsigned POS build | not measured | 11 guard tests; one 15 s Gradle build | not measured | agent run about 3.9 minutes (task record) | loohar-android-release @ 000d262 | none (branch only) | Hardened, signing pending |
+| 2026-12-07 | 00:45-00:50 | Customer mobile application | Verified agent result: com.loohar.customer native shell (iOS and Android), customer-only screen boundary, customer sign-up, offline screen, native host fix, staging-only build target, architecture record | not measured | 17 unit tests run in seconds | not measured | agent run about 4 minutes (task record) | loohar-customer-app @ 9eb3c0f | none (branch only) | Repository-level build, unverified on devices |
 
 ## Details
 
@@ -148,4 +149,10 @@ Active development, unattended automated testing and waiting or blocked time are
 - Test results: guard tests re-run by me; POS unsigned APK and AAB built (versionCode 297); Restaurant and Driver not compiled; no signed artifact; signing certificate match unchecked
 - Outstanding blockers: Owner: upload key, Play Console access, backend for internal track, privacy policy confirmation
 - Next action: Signed builds once the owner confirms signing material
+
+### 2026-12-07 00:45-00:50: Customer mobile application
+- Files or components: apps/mobile/customer, apps/web/src/App.jsx, apps/web/src/shared/customerAppRoutes.js, scripts/build-native-apps.mjs, docs/mobile/CUSTOMER_APP_ARCHITECTURE.md
+- Test results: 17/17 customer tests re-run by me; not compiled, no device or simulator run; Stripe Payment Element and 3-D Secure in the app untested; lockfile edited by hand
+- Outstanding blockers: Owner: app name, accounts, signing, account deletion, production origin approval
+- Next action: cap sync and Xcode and Gradle builds after certification; UI tests against staging
 
