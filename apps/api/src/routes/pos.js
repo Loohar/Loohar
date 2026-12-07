@@ -5,7 +5,7 @@ import { prisma } from "../config/prisma.js";
 import { forbidInSupportSession, requireAuth } from "../middleware/auth.js";
 import { featureGuard } from "../middleware/entitlements.js";
 import { requirePosSession } from "../middleware/posSession.js";
-import { DEVICE_PUBLIC_SELECT, publicDevice, recordHeartbeat, withConnection } from "../services/deviceFleetService.js";
+import { DEVICE_PUBLIC_SELECT, assignDevice, publicDevice, recordHeartbeat, restaurantDeviceDashboard, withConnection } from "../services/deviceFleetService.js";
 import {
   cancelTerminalPayment,
   collectTerminalPayment,
@@ -103,6 +103,17 @@ const posReadLimiter = rateLimit({
     error: "POS is receiving too many requests. Please wait a moment and try again.",
     code: "RATE_LIMITED"
   }
+});
+
+// One heartbeat every 15 seconds per device is plenty; the key is the device the POS session proved, not the client address.
+const heartbeatLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 6,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `hb:${req.resolvedRestaurantId || "none"}:${req.get("x-loohar-device-id") || "none"}`,
+  validate: { keyGeneratorIpFallback: false },
+  message: { error: "Heartbeats are arriving too quickly.", code: "RATE_LIMITED" }
 });
 
 const posPinLimiter = rateLimit({
@@ -671,7 +682,26 @@ router.get("/:restaurantId/pos/devices", posReadLimiter, async (req, res, next) 
   }
 });
 
-router.post("/:restaurantId/pos/devices/heartbeat", posReadLimiter, requirePosSession, async (req, res, next) => {
+router.get("/:restaurantId/pos/devices/dashboard", posReadLimiter, async (req, res, next) => {
+  try {
+    res.json(await restaurantDeviceDashboard({ restaurantId: req.resolvedRestaurantId }));
+  } catch (error) {
+    if (error.status && error.code) return res.status(error.status).json({ error: error.message, code: error.code });
+    next(error);
+  }
+});
+
+router.patch("/:restaurantId/pos/devices/:deviceId/assignment", async (req, res, next) => {
+  try {
+    await assertPosPermission(req.user, req.resolvedRestaurantId, POS_PERMISSION.MANAGE_DEVICES);
+    res.json({ device: await assignDevice({ restaurantId: req.resolvedRestaurantId, deviceId: req.params.deviceId, actorUserId: req.user.id, body: req.body || {} }) });
+  } catch (error) {
+    if (error.status && error.code) return res.status(error.status).json({ error: error.message, code: error.code });
+    next(error);
+  }
+});
+
+router.post("/:restaurantId/pos/devices/heartbeat", heartbeatLimiter, requirePosSession, async (req, res, next) => {
   try {
     const device = await recordHeartbeat({ restaurantId: req.resolvedRestaurantId, deviceId: req.posSession.deviceId, body: req.body });
     res.json({ device: withConnection(device), serverTime: new Date().toISOString() });
