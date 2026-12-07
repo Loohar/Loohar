@@ -250,7 +250,7 @@ await guarded("BR-10", "two-person approval centre: request, other administrator
   const o = ui.owner.page; await o.goto(`${SEC}/approvals`, { waitUntil: "domcontentloaded" }); await o.waitForTimeout(3500);
   const present = await o.getByTestId("approvals-center").count() === 1;
   await o.getByLabel("Action").selectOption("admin.role.change"); await o.getByLabel(/Target/).fill(auditorId);
-  await o.getByRole("form", { name: "Request an approval" }).getByLabel("Role", { exact: true }).selectOption("SECURITY_ADMIN"); await o.getByLabel(/Reason/).fill(reasonText);
+  await o.getByRole("form", { name: "Request an approval" }).getByLabel(/^Role/).selectOption("SECURITY_ADMIN"); await o.getByLabel(/Reason/).fill(reasonText);
   await o.getByRole("button", { name: "Request approval" }).click(); await o.waitForTimeout(3500);
   const sent = await o.getByText("A different administrator must approve it.").count() === 1;
   const myRow = o.locator("tr", { hasText: reasonText }).first();
