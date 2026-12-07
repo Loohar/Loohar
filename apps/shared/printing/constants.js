@@ -6,6 +6,10 @@ export const PRINT_JOB_STATE = Object.freeze({
   RETRY_WAIT: "RETRY_WAIT",
   PRINTED: "PRINTED",
   FAILED: "FAILED", // retries exhausted or permanent error; needs a person
+  // The job may or may not have reached paper (crash mid-print, timeout after bytes were sent).
+  // Never retried automatically. A manager must confirm it printed or authorize a reprint.
+  UNCERTAIN: "UNCERTAIN",
+  SUPERSEDED: "SUPERSEDED", // an uncertain job closed by an authorized reprint
   CANCELLED: "CANCELLED"
 });
 

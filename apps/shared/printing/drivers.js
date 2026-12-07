@@ -9,11 +9,13 @@ import { PRINTER_DRIVER_TYPE, PRINTER_STATUS } from "./constants.js";
 // by itself, and none is verified on a device. See docs/operations/SUNMI_PRINTER_INTEGRATION.md.
 
 export class PrintDriverError extends Error {
-  constructor(message, { retryable = true, status = null } = {}) {
+  // uncertain = bytes may already have reached the printer. Such a job must never be retried automatically.
+  constructor(message, { retryable = true, status = null, uncertain = false } = {}) {
     super(message);
     this.name = "PrintDriverError";
-    this.retryable = retryable;
+    this.retryable = retryable && !uncertain;
     this.status = status;
+    this.uncertain = Boolean(uncertain);
   }
 }
 
@@ -72,7 +74,8 @@ export function createSunmiInnerDriver({ id, bridge, paperWidthMm = 58 } = {}) {
         else await bridge.printText(String(job.payload?.text ?? ""));
         return { ok: true };
       } catch (error) {
-        throw new PrintDriverError(error?.message || "SUNMI print failed.", { retryable: true });
+        // The service accepted a call and then failed: paper may have moved.
+        throw new PrintDriverError(error?.message || "SUNMI print failed.", { uncertain: true });
       }
     }
   });
@@ -95,7 +98,10 @@ export function createEscposNetworkDriver({ id, host, port = 9100, transport, pa
         await transport.send(host, port, job.payload.escposBytes);
         return { ok: true };
       } catch (error) {
-        throw new PrintDriverError(error?.message || "Network printer unreachable.", { retryable: true });
+        // transport errors carry phase: "connect" means no bytes were sent, so a retry is safe.
+        // Any other phase (write, flush, timeout after send) is uncertain.
+        const safe = error?.phase === "connect";
+        throw new PrintDriverError(error?.message || "Network printer unreachable.", { retryable: safe, uncertain: !safe });
       }
     }
   });

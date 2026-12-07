@@ -48,13 +48,14 @@ test("a printed job is never printed twice automatically", async () => {
 test("reprint is explicit, audited, and needs actor and reason", async () => {
   const audits = [];
   const driver = createMockDriver({ id: "r" });
-  const q = createPrintQueue({ store: createMemoryPrintStore(), drivers: { r: driver }, audit: async (e) => audits.push(e) });
+  const q = createPrintQueue({ store: createMemoryPrintStore(), drivers: { r: driver }, audit: async (e) => audits.push(e), authorizeReprint: async ({ actorRole }) => actorRole !== "CASHIER" });
   const base = { orderId: "o1", kind: K.RECEIPT, printerId: "r", payload: { text: "t" } };
   await q.enqueue(base);
   await assert.rejects(() => q.reprint({ ...base }));
-  await assert.rejects(() => q.reprint({ ...base, actorId: "u1" }));
-  const one = await q.reprint({ ...base, actorId: "u1", reason: "paper jam" });
-  const two = await q.reprint({ ...base, actorId: "u1", reason: "customer asked" });
+  await assert.rejects(() => q.reprint({ ...base, actorId: "u1", actorRole: "RESTAURANT_MANAGER" }));
+  await assert.rejects(() => q.reprint({ ...base, actorId: "u2", actorRole: "CASHIER", reason: "x" }), /Not authorized/);
+  const one = await q.reprint({ ...base, actorId: "u1", actorRole: "RESTAURANT_MANAGER", reason: "paper jam" });
+  const two = await q.reprint({ ...base, actorId: "u1", actorRole: "RESTAURANT_MANAGER", reason: "customer asked" });
   assert.notEqual(one.job.key, two.job.key);
   assert.equal(one.job.isReprint, true);
   await q.processAll();
@@ -145,7 +146,7 @@ test("printers are independent: one offline printer does not block another", asy
   assert.equal(bad.printed.length, 0);
 });
 
-test("crash/restart recovery: queued and printing jobs survive and resume", async () => {
+test("crash/restart recovery: queued jobs resume, interrupted job becomes UNCERTAIN and is not retried", async () => {
   const store = createMemoryPrintStore();
   const q1 = createPrintQueue({ store, drivers: {} }); // no driver: jobs stay queued (offline)
   await q1.enqueue({ orderId: "1", kind: K.KITCHEN, printerId: "k", payload: {} });
@@ -159,14 +160,55 @@ test("crash/restart recovery: queued and printing jobs survive and resume", asyn
   const q2 = createPrintQueue({ store, drivers: { k: driver }, audit: async (e) => audits.push(e) });
   assert.equal(await q2.recover(), 1);
   await q2.processAll();
-  assert.deepEqual(driver.printed.map((p) => p.jobId), ["1:kitchen:1@k", "2:kitchen:1@k"]);
-  assert.equal((await store.get("1:kitchen:1@k")).possiblyPrinted, true);
-  assert.ok(audits.some((a) => a.action === "print.recovered_after_restart"));
-  // sequence continues after restart
+  assert.deepEqual(driver.printed.map((p) => p.jobId), ["2:kitchen:1@k"]); // 1 is NOT blindly retried
+  assert.equal((await store.get("1:kitchen:1@k")).state, S.UNCERTAIN);
+  assert.ok(audits.some((a) => a.action === "print.marked_uncertain"));
   const n = await q2.enqueue({ orderId: "3", kind: K.KITCHEN, printerId: "k", payload: {} });
   assert.ok(n.job.seq > 2);
-  // duplicate prevention survives restart
   assert.equal((await q2.enqueue({ orderId: "1", kind: K.KITCHEN, printerId: "k", payload: {} })).duplicate, true);
+  await q2.processAll();
+  assert.equal((await store.get("1:kitchen:1@k")).state, S.UNCERTAIN); // still waiting for a manager
+});
+
+test("uncertain send (timeout after bytes sent) is never retried automatically", async () => {
+  const now = clock();
+  const driver = createMockDriver({ id: "n", script: [new PrintDriverError("timeout after write", { uncertain: true })] });
+  const q = createPrintQueue({ store: createMemoryPrintStore(), drivers: { n: driver }, now });
+  await q.enqueue({ orderId: "1", kind: K.KITCHEN, printerId: "n", payload: {} });
+  for (let i = 0; i < 5; i++) { await q.processAll(); now.advance(120000); }
+  assert.equal(driver.attempts.length, 1);
+  const job = (await q.list())[0];
+  assert.equal(job.state, S.UNCERTAIN);
+  assert.equal(job.uncertainReason, "send_outcome_unknown");
+});
+
+test("manager resolves UNCERTAIN: confirm printed, or authorized reprint supersedes", async () => {
+  const audits = [];
+  const driver = createMockDriver({ id: "n", script: [new PrintDriverError("x", { uncertain: true }), new PrintDriverError("y", { uncertain: true })] });
+  const q = createPrintQueue({ store: createMemoryPrintStore(), drivers: { n: driver }, audit: async (e) => audits.push(e), authorizeReprint: async ({ actorRole }) => actorRole === "RESTAURANT_MANAGER" });
+  await q.enqueue({ orderId: "1", kind: K.KITCHEN, printerId: "n", payload: { text: "t" } });
+  await q.enqueue({ orderId: "2", kind: K.KITCHEN, printerId: "n", payload: { text: "t" } });
+  await q.processAll();
+  const key1 = "1:kitchen:1@n", key2 = "2:kitchen:1@n";
+  await assert.rejects(() => q.resolveUncertain(key1, { actorId: "c", actorRole: "CASHIER", reason: "r", outcome: "reprint" }), /Not authorized/);
+  await assert.rejects(() => q.resolveUncertain(key1, { actorId: "m", actorRole: "RESTAURANT_MANAGER", outcome: "reprint" }));
+  const ok = await q.resolveUncertain(key1, { actorId: "m", actorRole: "RESTAURANT_MANAGER", reason: "ticket not on paper", outcome: "printed" });
+  assert.equal(ok.job.state, S.PRINTED);
+  const res = await q.resolveUncertain(key2, { actorId: "m", actorRole: "RESTAURANT_MANAGER", reason: "nothing came out", outcome: "reprint" });
+  assert.equal(res.job.state, S.SUPERSEDED);
+  assert.equal(res.reprint.isReprint, true);
+  assert.equal(res.reprint.reprintBy, "m");
+  await q.processAll();
+  assert.equal(driver.printed.length, 1); // only the authorized reprint reached paper
+  assert.ok(audits.some((a) => a.action === "print.uncertain_superseded"));
+  await assert.rejects(() => q.resolveUncertain(key1, { actorId: "m", actorRole: "RESTAURANT_MANAGER", reason: "r", outcome: "printed" }));
+});
+
+test("network driver: connect failure is safe to retry, write failure is uncertain", async () => {
+  const mk = (phase) => createEscposNetworkDriver({ id: "n", host: "h", transport: { send: async () => { throw Object.assign(new Error("e"), { phase }); } } });
+  await assert.rejects(() => mk("connect").print({ payload: { escposBytes: [1] } }), (e) => e.retryable === true && e.uncertain === false);
+  await assert.rejects(() => mk("write").print({ payload: { escposBytes: [1] } }), (e) => e.retryable === false && e.uncertain === true);
+  await assert.rejects(() => mk(undefined).print({ payload: { escposBytes: [1] } }), (e) => e.uncertain === true);
 });
 
 test("offline then reconnect: jobs wait, then print in order", async () => {
