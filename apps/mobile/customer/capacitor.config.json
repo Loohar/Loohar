@@ -1,6 +1,6 @@
 {
   "appId": "com.loohar.customer",
-  "appName": "Loohar",
+  "appName": "Loohar Customer",
   "webDir": "www",
   "server": {
     "androidScheme": "https",

@@ -80,6 +80,9 @@ test("garbage paths fall back to discovery, never to a screen", () => {
 test("capacitor identity is com.loohar.customer", () => {
   const config = JSON.parse(read("apps/mobile/customer/capacitor.config.json"));
   assert.equal(config.appId, "com.loohar.customer");
+  assert.equal(config.appName, "Loohar Customer");
+  assert.match(read("apps/mobile/customer/ios/App/App/Info.plist"), /<string>Loohar Customer<\/string>/);
+  assert.match(read("apps/mobile/customer/android/app/src/main/res/values/strings.xml"), /<string name="app_name">Loohar Customer<\/string>/);
   assert.equal(config.webDir, "www");
   assert.equal(config.android.webContentsDebuggingEnabled, false);
   assert.equal(config.server.hostname, "localhost");
