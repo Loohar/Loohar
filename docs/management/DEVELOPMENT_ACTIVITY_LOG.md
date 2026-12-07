@@ -29,6 +29,7 @@ Active development, unattended automated testing and waiting or blocked time are
 | 2026-12-07 | 00:45-00:50 | Customer mobile application | Verified agent result: com.loohar.customer native shell (iOS and Android), customer-only screen boundary, customer sign-up, offline screen, native host fix, staging-only build target, architecture record | not measured | 17 unit tests run in seconds | not measured | agent run about 4 minutes (task record) | loohar-customer-app @ 9eb3c0f | none (branch only) | Repository-level build, unverified on devices |
 | 2026-12-07 | 00:45-00:50 | Enterprise device management | Verified agent result: connectivity rules and alerts, heartbeat telemetry and rate limit, restaurant device dashboard and assignment, remote-command record skeleton with kill switch, design document, draft migration (not applied) | not measured | 13 unit tests run in seconds | not measured | agent run about 4.2 minutes (task record) | loohar-device-management @ 77f95b1 | none (branch only) | Foundation built, not integrated |
 | 2026-12-07 | 00:55-01:02 | Printer routing and SUNMI | Second pass: uncertain-job handling with authorized reprint, SUNMI and ESC/POS TCP plugin skeletons, POS receipt path routed through the queue behind a default-off flag, multi-register coordination design with draft migration, T3 PRO and V3 MIX research | not measured | 35 unit tests across three files, seconds | not measured | agent run about 5.7 minutes (task record) | loohar-printer-routing @ 49b8d80 | none (branch only) | Implemented and unit-tested, not integrated beyond receipt path, not hardware verified |
+| 2026-12-07 | 00:55-01:02 | Enterprise device management | Second pass: hashed revocable device credentials, enrolment codes, device agent routes, alert scheduler (flag off), recipients, platform incident address, key-provider interface, admin command routes with step-up and approval, schema guard update | not measured | 26 unit tests plus 1 database test on a local throwaway Postgres | not measured | agent run about 6.4 minutes (task record) | loohar-device-management @ 2547663 | none (branch only; local throwaway database only) | Implemented and unit-tested, not integrated end to end |
 
 ## Details
 
@@ -169,4 +170,10 @@ Active development, unattended automated testing and waiting or blocked time are
 - Test results: 20+8+7 tests pass, re-run by me; plugin Java compiled with javac only; Gradle build not yet done (agent wrongly reported no JDK 21; JDK 21 is installed); no hardware verification
 - Outstanding blockers: SUNMI SDK file after licence review; T3 PRO variant; reprint role list unchecked against API permissions
 - Next action: Gradle compile of POS project; settings and uncertain-job manager screens
+
+### 2026-12-07 00:55-01:02: Enterprise device management
+- Files or components: apps/api device services and routes, prisma migration 20261208090000, schemaCompatibility.js, apps/web restaurant device screen, docs/operations
+- Test results: 26/26 re-run by me; DB test passed locally per agent (not re-run by me); routes not run end to end; screens not rendered; no KMS provider; native apps have no enrolment
+- Outstanding blockers: Owner: KMS choice, command requesters, alert delivery guarantee. schemaCompatibility now requires the migration, so apply it before deploying this API.
+- Next action: End-to-end run on a migrated local database; render screens
 
