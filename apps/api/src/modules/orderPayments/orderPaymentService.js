@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { prisma } from "../../config/prisma.js";
 import { recordAudit } from "../../services/auditService.js";
-import { appendCorrection, settleCorrectionForRefund } from "../../services/correctionLedgerService.js";
+import { appendCorrection, settleCorrectionForRefund, businessDateFor, resolveTimeZone } from "../../services/correctionLedgerService.js";
 import { authorizeCorrection, consumeApprovals } from "../../services/correctionAuthorizationService.js";
 import { notifyCorrectionEvents } from "../../services/correctionNotificationService.js";
 import { providerActionFor } from "../../services/processorCorrectionRules.js";
@@ -1018,17 +1018,46 @@ async function mirrorProviderRefund({ payment, object }) {
   const providerRefundId = object.id;
   if (!providerRefundId) return { ignored: true, reason: "refund_without_id" };
   try {
-    const mirrored = await prisma.restaurantRefund.create({
-      data: {
-        restaurantId: payment.restaurantId,
-        orderPaymentId: payment.id,
-        provider: payment.provider,
-        providerRefundId,
-        amountCents,
-        reason: object.reason ? String(object.reason).slice(0, 200) : "provider_initiated",
-        requestedByUserId: null,
-        ...refundStatusFromProvider(object.status)
+    // The refund and its ledger row are written together, so day totals never overstate what was collected.
+    const mirrored = await prisma.$transaction(async (tx) => {
+      const created = await tx.restaurantRefund.create({
+        data: {
+          restaurantId: payment.restaurantId,
+          orderPaymentId: payment.id,
+          provider: payment.provider,
+          providerRefundId,
+          amountCents,
+          reason: object.reason ? String(object.reason).slice(0, 200) : "provider_initiated",
+          requestedByUserId: null,
+          ...refundStatusFromProvider(object.status)
+        }
+      });
+      if (created.status !== "FAILED") {
+        const order = await tx.order.findUnique({ where: { id: payment.orderId }, select: { locationId: true, createdAt: true } });
+        const timeZone = await resolveTimeZone(tx, payment.restaurantId, order?.locationId);
+        const now = new Date();
+        await appendCorrection(tx, {
+          restaurantId: payment.restaurantId,
+          locationId: order?.locationId || null,
+          kind: amountCents >= payment.totalCents ? "REFUND_FULL" : "REFUND_PARTIAL",
+          orderId: payment.orderId,
+          orderPaymentId: payment.id,
+          refundId: created.id,
+          idempotencyKey: `provider-refund:${providerRefundId}`,
+          request: { providerRefundId, amountCents },
+          reasonCode: "PROVIDER_INITIATED",
+          reasonNote: "Refund raised outside Loohar and reported by the payment provider.",
+          amountCents: -amountCents,
+          before: { paymentStatus: payment.status },
+          after: { providerRefundStatus: created.status },
+          status: created.status === "SUCCEEDED" ? "COMPLETED" : "PROCESSING",
+          businessDate: businessDateFor(order?.createdAt || now, timeZone),
+          postedBusinessDate: businessDateFor(now, timeZone),
+          actorType: "SYSTEM",
+          now
+        });
       }
+      return created;
     });
     await recordAudit({
       restaurantId: payment.restaurantId,

@@ -88,6 +88,18 @@ test("late refund events do not downgrade a refund or a payment", async () => {
   assert.equal((await prisma.restaurantOrderPayment.findUnique({ where: { id: p.id } })).status, "REFUNDED");
 });
 
+test("a refund raised at the payment provider reaches the correction ledger once", async () => {
+  const t = await tenant(), o = await order(t), p = await card(t, o);
+  const hook = (status, id) => op.handleStripeConnectWebhook({ id: `${run}-${Date.now()}-${id}`, type: "refund.updated", data: { object: { id: `re_ext_${o.id}`, status, amount: 700, metadata: { orderPaymentId: p.id } } } });
+  await hook("succeeded", "m1");
+  await hook("succeeded", "m2");
+  const rows = await prisma.financialCorrectionEntry.findMany({ where: { orderPaymentId: p.id } });
+  assert.deepEqual(rows.map((r) => [r.kind, r.amountCents, r.status, r.actorType]), [["REFUND_PARTIAL", -700, "COMPLETED", "SYSTEM"]]);
+  const v = await preview(t);
+  assert.equal(v.totals.netCollectedCents, 1300);
+  assert.equal(v.reconciliation.unledgeredRefundCount, 0);
+});
+
 test("card refunds and refund approvals are refused inside a support session", () => {
   const routes = readFileSync(new URL("../apps/api/src/routes/orderPayments.js", import.meta.url), "utf8");
   assert.match(routes, /"\/refund", requireAuth, forbidInSupportSession,/);
