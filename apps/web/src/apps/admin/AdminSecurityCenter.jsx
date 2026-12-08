@@ -95,7 +95,7 @@ function Devices({ token, permissions }) {
   }
   return (
     <div className="space-y-4" data-testid="device-fleet">
-      <p className="text-sm text-slate-500">Every registered POS, kitchen and kiosk device across restaurants. Connection comes from each device's last heartbeat: online within 3 minutes, stale within 15.</p>
+      <p className="text-sm text-slate-500">Every registered POS, kitchen and kiosk device across restaurants. Connection comes from each device's last heartbeat: online within 3 minutes of the last check-in, delayed until 5 minutes, offline after that.</p>
       <div className="flex flex-wrap gap-2" aria-label="Connection summary">{CONNECTIONS.map((c) => <button key={c} type="button" className={filters.connection === c ? "" : "button-muted"} onClick={() => setFilters((f) => ({ ...f, connection: f.connection === c ? "" : c }))}>{label(c)}: {summary[c] || 0}</button>)}</div>
       <div className="panel flex flex-wrap items-end gap-3">
         <label className="text-sm font-semibold">Search<input placeholder="Search devices" value={filters.query} onChange={(e) => setFilters((f) => ({ ...f, query: e.target.value }))} className="mt-1 block rounded border px-2 py-2" /></label>

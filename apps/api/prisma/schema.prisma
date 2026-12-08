@@ -644,6 +644,7 @@ model RestaurantStaff {
   posPinLockedUntil    DateTime?
   posPinUpdatedAt      DateTime?
   posLastUnlockedAt    DateTime?
+  receivesDeviceAlerts Boolean    @default(false)
   restaurant           Restaurant @relation(fields: [restaurantId], references: [id])
   user                 User       @relation(fields: [userId], references: [id])
   createdAt            DateTime   @default(now())
@@ -1741,11 +1742,21 @@ model PosDevice {
   platform              String?
   osVersion             String?
   lastHeartbeatAt       DateTime?
+  batteryPercent        Int?
+  batteryCharging       Boolean?
+  printerStatus         String?
+  stationName           String?
+  assignedStaffId       String?
+  connectivityAlert     String?
+  connectivityAlertAt   DateTime?
   registeredByUserId    String?
   revokedAt             DateTime?
   settingsJson          Json?
   restaurant            Restaurant        @relation(fields: [restaurantId], references: [id])
   location              RestaurantLocation? @relation(fields: [locationId], references: [id])
+  commands              PosDeviceCommand[]
+  credentials           PosDeviceCredential[]
+  enrolments            PosDeviceEnrolment[]
   register              PosRegister?
   shifts                EmployeeShift[]
   orderSessions         PosOrderSession[]
@@ -1760,6 +1771,66 @@ model PosDevice {
   @@index([restaurantId, status])
   @@index([restaurantId, deviceType])
   @@index([locationId])
+}
+
+// Device credential: the secret is shown once at enrolment and only its SHA-256 hash is stored.
+model PosDeviceCredential {
+  id            String    @id @default(cuid())
+  restaurantId  String
+  deviceId      String
+  secretHash    String
+  status        String    @default("ACTIVE")
+  expiresAt     DateTime?
+  lastUsedAt    DateTime?
+  rotatedFromId String?
+  revokedAt     DateTime?
+  revokedReason String?
+  device        PosDevice @relation(fields: [deviceId], references: [id])
+  createdAt     DateTime  @default(now())
+
+  @@index([restaurantId, deviceId, status])
+}
+
+// Single-use enrolment code, bound to one device in one restaurant. Only the code hash is stored.
+model PosDeviceEnrolment {
+  id              String    @id @default(cuid())
+  restaurantId    String
+  deviceId        String
+  codeHash        String    @unique
+  createdByUserId String
+  expiresAt       DateTime
+  usedAt          DateTime?
+  device          PosDevice @relation(fields: [deviceId], references: [id])
+  createdAt       DateTime  @default(now())
+
+  @@index([restaurantId, deviceId])
+}
+
+// Restricted remote command record. Allowlisted command types only; see docs/operations/DEVICE_REMOTE_COMMANDS.md.
+model PosDeviceCommand {
+  id                String    @id @default(cuid())
+  restaurantId      String
+  deviceId          String
+  commandType       String
+  status            String    @default("PENDING")
+  idempotencyKey    String
+  reason            String
+  paramsJson        Json?
+  signature         String
+  requestedByUserId String
+  approvedByUserId  String?
+  approvedAt        DateTime?
+  deliveredAt       DateTime?
+  acknowledgedAt    DateTime?
+  resultCode        String?
+  expiresAt         DateTime
+  device            PosDevice @relation(fields: [deviceId], references: [id])
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@unique([restaurantId, idempotencyKey])
+  @@index([restaurantId, deviceId, status])
+  @@index([status, expiresAt])
 }
 
 enum PosTerminalReaderStatus {

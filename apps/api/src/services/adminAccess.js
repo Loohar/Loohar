@@ -71,6 +71,11 @@ export const ROUTE_POLICY = [
   rule("POST", `/${T}/[^/]+/(?:support-sessions|impersonate)`, "support.open", { stepUp: () => process.env.ADMIN_SUPPORT_STEP_UP === "true" }),
   rule("GET", "/devices", "devices.read"),
   rule("POST", "/devices/[^/]+/revoke", "devices.manage", { stepUp: true }),
+  // Remote commands: allowlisted types only. Destructive types additionally need a second, different administrator to approve
+  // the command record itself (see deviceCommandService), and every decision needs fresh step-up.
+  rule("GET", "/devices/[^/]+/commands", "devices.read"),
+  rule("POST", "/devices/[^/]+/commands", "devices.manage", { stepUp: true }),
+  rule("POST", "/device-commands/[^/]+/(?:approve|reject)", "devices.manage", { stepUp: true }),
   rule("GET", "/support-sessions", "audit.read"),
   rule("POST", "/support-sessions/[^/]+/end", "support.open"),
   rule("POST", "/users/[^/]+/(?:mfa/reset|reset-password)", "security.manage", { stepUp: true }),

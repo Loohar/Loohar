@@ -15,6 +15,7 @@ import { sendAccountSetupEmail } from "../services/accountAccessService.js";
 import { ADMIN_ROLES, stepUpIsFresh, STEP_UP_WINDOW_MS as STEP_UP_MS, APPROVAL_ACTIONS, APPROVAL_TTL_MS, detailHash, effectiveAdminRole, enforceAdminPolicy } from "../services/adminAccess.js";
 import { verifyMfaForUser } from "../services/mfaService.js";
 import { listFleet, revokeDeviceByAdmin } from "../services/deviceFleetService.js";
+import { decideCommand, listCommands, requestCommand } from "../services/deviceCommandService.js";
 import { endSupportSession, listSupportSessions, startSupportSession } from "../services/supportSessionService.js";
 import { revokeAllUserSessions, revokeRestaurantSessions } from "../services/authSessionService.js";
 import { DNS_TARGET, ensureDomain, ensureWebsiteSettings } from "../services/websiteService.js";
@@ -598,6 +599,33 @@ router.post("/devices/:deviceId/revoke", async (req, res, next) => {
     next(error);
   }
 });
+// Remote device commands. The restaurant is read from the stored device or command, never from the request, and the service
+// filters every query by it. Requesting and deciding are separate administrators for destructive commands.
+const commandRoute = (fn) => async (req, res, next) => {
+  try { res.json(await fn(req)); } catch (error) {
+    if (error.status && error.code) return res.status(error.status).json({ error: error.message, code: error.code });
+    next(error);
+  }
+};
+router.get("/devices/:deviceId/commands", commandRoute(async (req) => {
+  const device = await prisma.posDevice.findUnique({ where: { id: req.params.deviceId }, select: { id: true, restaurantId: true } });
+  if (!device) { const e = new Error("Device not found."); e.status = 404; e.code = "DEVICE_NOT_FOUND"; throw e; }
+  return { commands: await listCommands({ restaurantId: device.restaurantId, deviceId: device.id }) };
+}));
+router.post("/devices/:deviceId/commands", commandRoute(async (req) => {
+  const device = await prisma.posDevice.findUnique({ where: { id: req.params.deviceId }, select: { id: true, restaurantId: true } });
+  if (!device) { const e = new Error("Device not found."); e.status = 404; e.code = "DEVICE_NOT_FOUND"; throw e; }
+  const { command, replayed } = await requestCommand({ restaurantId: device.restaurantId, deviceId: device.id, actorUserId: req.user.id, input: { commandType: req.body?.commandType, idempotencyKey: req.body?.idempotencyKey, reason: req.body?.reason, params: req.body?.params } });
+  const { signature, paramsJson, ...safe } = command;
+  return { command: safe, replayed };
+}));
+const decideRoute = (approve) => commandRoute(async (req) => {
+  const command = await prisma.posDeviceCommand.findUnique({ where: { id: req.params.commandId }, select: { id: true, restaurantId: true } });
+  if (!command) { const e = new Error("Command not found."); e.status = 404; e.code = "COMMAND_NOT_FOUND"; throw e; }
+  return decideCommand({ restaurantId: command.restaurantId, commandId: command.id, actorUserId: req.user.id, approve });
+});
+router.post("/device-commands/:commandId/approve", decideRoute(true));
+router.post("/device-commands/:commandId/reject", decideRoute(false));
 router.get("/support-sessions", async (req, res, next) => {
   try {
     res.json({ supportSessions: await listSupportSessions({ restaurantId: req.query.restaurantId ? String(req.query.restaurantId) : undefined }) });

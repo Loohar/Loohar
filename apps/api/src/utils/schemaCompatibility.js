@@ -3,7 +3,8 @@ import { prisma } from "../config/prisma.js";
 const REQUIRED_MIGRATIONS = [
   "20260724090000_development_entitlement_simulation",
   "20260802120000_enterprise_pos_workflows",
-  "20260804090000_auth_device_sessions"
+  "20260804090000_auth_device_sessions",
+  "20261208090000_device_management"
 ];
 const REQUIRED_MIGRATION = REQUIRED_MIGRATIONS[REQUIRED_MIGRATIONS.length - 1];
 const CHECK_TTL_MS = 15_000;
@@ -105,6 +106,22 @@ export async function refreshSchemaCompatibility({ force = false } = {}) {
         issues.push({
           code: `MISSING_RESTAURANT_STAFF_${columnName.replace(/([a-z])([A-Z])/g, "$1_$2").toUpperCase()}_COLUMN`,
           message: `Database is missing RestaurantStaff.${columnName}. Run the committed enterprise POS workflow migration before starting this API build.`
+        });
+      }
+    }
+
+    const deviceTableRows = await prisma.$queryRaw`
+      SELECT table_name
+      FROM information_schema.tables
+      WHERE table_schema = 'public'
+        AND table_name IN ('PosDeviceCredential', 'PosDeviceEnrolment', 'PosDeviceCommand')
+    `;
+    const deviceTables = new Set(deviceTableRows.map((row) => row.table_name));
+    for (const tableName of ["PosDeviceCredential", "PosDeviceEnrolment", "PosDeviceCommand"]) {
+      if (!deviceTables.has(tableName)) {
+        issues.push({
+          code: `MISSING_${tableName.replace(/([a-z])([A-Z])/g, "$1_$2").toUpperCase()}_TABLE`,
+          message: `Database is missing ${tableName}. Run the committed device management migration before starting this API build.`
         });
       }
     }

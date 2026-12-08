@@ -61,6 +61,7 @@ import {
 } from "./apps/pos/cart.js";
 import AdminFinancials from "./apps/admin/AdminFinancials.jsx";
 import AdminSecurityCenter from "./apps/admin/AdminSecurityCenter.jsx";
+import DeviceManagement from "./apps/restaurant/DeviceManagement.jsx";
 import { cashTenderInputToCents, cashTenderSummary } from "./apps/pos/cashTender.js";
 import { filterPosMenuItems, preparePosMenuItems } from "./apps/pos/menuPerformance.js";
 import {
@@ -14145,6 +14146,7 @@ function RestaurantApp({ apiOnline, apiMode, authReady, token, user, initialSlug
             <div className="summary-line"><span>Payments</span><strong>{hasLock("ORDER_PAYMENTS") ? "Setup required" : "Ready to configure"}</strong></div>
           </div>
           <a className="button-primary mt-4" href={`${restaurantBasePath}/pos`}><CreditCard size={16} />Open POS</a>
+          {!hasLock("POS_REGISTER") ? <DeviceManagement apiOnline={apiOnline} token={token} restaurantId={restaurantId} canManage={["TENANT_OWNER", "RESTAURANT_OWNER", "RESTAURANT_ADMIN"].includes(user?.role)} /> : null}
         </div>
         ) : null}
         {showSettingsSection("integrations") ? (
