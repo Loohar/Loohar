@@ -26,11 +26,12 @@ const check = (id, area, name, ok, evidence) => {
 };
 const skip = (id, area, name, reason) => { results.push({ id, area, name, ok: null, evidence: reason }); console.log(`SKIP ${id} ${name}  [${reason}]`); };
 
+const assertNoPlaceholder = (text) => { if (text.includes("[secret]")) throw new Error("A credential was not revealed before sending."); return text; };
 async function call(method, path, { token, body, headers } = {}) {
   const response = await fetch(`${STAGING_API}${path}`, {
     method,
     headers: { ...(body ? { "content-type": "application/json" } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}), ...(headers || {}) },
-    ...(body ? { body: JSON.stringify(body) } : {})
+    ...(body ? { body: assertNoPlaceholder(JSON.stringify(body)) } : {})
   });
   const text = await response.text();
   let json = {};
@@ -107,7 +108,8 @@ for (const label of labels) {
 
 // Challenge path for owner-a: invalid, reused and stale codes.
 {
-  const { email, password } = admins["owner-a"];
+  const { email } = admins["owner-a"];
+  const password = admins["owner-a"].password.reveal();
   const first = await call("POST", "/api/auth/login", { body: { email, password } });
   check("MFA-05", "mfa", "enrolled administrator receives a two-step challenge, not a session", first.json.mfaRequired === true && !tok(first), `mfaRequired ${first.json.mfaRequired}`);
   const bad = await call("POST", "/api/auth/mfa/verify", { body: { mfaToken: first.json.mfaToken, code: "123456" } });
