@@ -1,6 +1,6 @@
 // End-to-end security test of the platform administrator controls against the STAGING API only.
 //
-//   node scripts/staging-admin-e2e.mjs --admins <automation admin file> --tenant-a <owner file> --tenant-b <owner file> [--wait-expiry]
+//   node scripts/staging-admin-e2e.mjs --admins <automation admin file> --tenant-a <owner file> --tenant-b <owner file>
 //
 // Inputs are private mode-600 files made by generate-staging-admin-sql.mjs and provision-staging-accounts.mjs.
 // Two-step sign-in is never bypassed: the test enrols each automation administrator through the normal API and
@@ -16,8 +16,7 @@ if (arg("api") && arg("api") !== STAGING_API) { console.error("Refusing: staging
 const adminsFile = arg("admins");
 const tenantAFile = arg("tenant-a");
 const tenantBFile = arg("tenant-b");
-if (!adminsFile || !tenantAFile || !tenantBFile) { console.error("usage: --admins <file> --tenant-a <file> --tenant-b <file> [--wait-expiry]"); process.exit(2); }
-const waitExpiry = process.argv.includes("--wait-expiry");
+if (!adminsFile || !tenantAFile || !tenantBFile) { console.error("usage: --admins <file> --tenant-a <file> --tenant-b <file>"); process.exit(2); }
 
 const results = [];
 const check = (id, area, name, ok, evidence) => {
@@ -180,8 +179,15 @@ check("AUDIT-01", "audit", "audit log responses never contain password hashes or
 
 // ---------- 3. Step-up and two-person approval ----------
 const noStepUp = await A("owner-a", "PATCH", `/restaurants/${tenantB.restaurantId}/status`, { status: "SUSPENDED" });
-const stale = noStepUp.code;
-check("STEP-01", "approval", "a sensitive action is refused without recent two-step confirmation (or the session is still fresh from sign-in)", [403].includes(noStepUp.status) ? stale === "ADMIN_STEP_UP_REQUIRED" : true, `status ${noStepUp.status} code ${stale}`);
+if (noStepUp.status === 200) {
+  // The sign-in was still fresh, so the platform allowed the change. That proves nothing about step-up,
+  // and the restaurant must be put back before later checks use it.
+  skip("STEP-01", "approval", "a sensitive action is refused without recent two-step confirmation", "session still fresh from sign-in; not verified");
+  const restored = await A("owner-a", "PATCH", `/restaurants/${tenantB.restaurantId}/status`, { status: "ACTIVE" });
+  check("STEP-01-restore", "approval", "restaurant B is restored after the step-up probe", restored.status === 200, `status ${restored.status} code ${restored.code}`);
+} else {
+  check("STEP-01", "approval", "a sensitive action is refused without recent two-step confirmation", noStepUp.status === 403 && noStepUp.code === "ADMIN_STEP_UP_REQUIRED", `status ${noStepUp.status} code ${noStepUp.code}`);
+}
 const badStep = await A("owner-a", "POST", "/step-up", { code: "000000" });
 check("STEP-02", "approval", "step-up with a wrong code is refused", badStep.status >= 400, `status ${badStep.status}`);
 const targetUserForApproval = idOf(meAuditor);
@@ -304,25 +310,14 @@ if (waitExpiry && t4) {
 // ---------- 5. Temporary account expiry and token invalidation ----------
 const shortInfo = await call("GET", "/api/admin/me/permissions", { token: sessions["short"] });
 check("EXP-01", "expiry", "the short-lived account works before its expiry", shortInfo.status === 200, `status ${shortInfo.status}`);
-if (waitExpiry) {
-  const startedWaiting = Date.now();
-  // wait until the 45 minute account has expired (generated at run time; wait for as long as needed up to 50 minutes since SQL was run)
-  for (let i = 0; i < 200; i += 1) {
-    const probe = await call("GET", "/api/admin/me/permissions", { token: sessions["short"] });
-    if (probe.status !== 200) {
-      check("EXP-02", "expiry", "a token issued before the expiry stops working once the account expires", [401, 403].includes(probe.status), `status ${probe.status} code ${probe.code} after ${Math.round((Date.now() - startedWaiting) / 60000)} min wait`);
-      break;
-    }
-    await sleep(15_000);
-  }
-  const signInExpired = await call("POST", "/api/auth/login", { body: { email: admins.short.email, password: admins.short.password } });
-  check("EXP-03", "expiry", "an expired account cannot sign in", signInExpired.status === 403, `status ${signInExpired.status} code ${signInExpired.code}`);
-} else {
-  skip("EXP-02", "expiry", "token invalidation at account expiry", "run with --wait-expiry");
-  skip("EXP-03", "expiry", "sign-in refused after account expiry", "run with --wait-expiry");
-}
+// Expiry needs the account's real expiry time. Waiting for the first refusal is not enough: the access
+// token can end sooner and the checks would then run against an account that has not expired.
+skip("EXP-02", "expiry", "token invalidation at account expiry", "run scripts/staging-expiry-boundary-e2e.mjs with fresh accounts");
+skip("EXP-03", "expiry", "sign-in refused after account expiry", "run scripts/staging-expiry-boundary-e2e.mjs with fresh accounts");
 
 // ---------- 6. Audit integrity ----------
+const relogin = await signIn("owner-b");
+sessions["owner-b"] = tok(relogin.session);
 const logs = await A("owner-b", "GET", "/audit-logs");
 const actions = new Set((logs.json.auditLogs || []).map((l) => l.action));
 for (const action of ["admin.step_up", "admin.approval.requested", "admin.approval.approved", "admin.role.changed"]) {
