@@ -1,0 +1,92 @@
+apply plugin: 'com.android.application'
+
+// Release signing. The keystore and its passwords live OUTSIDE this repository — a committed
+// keystore is a compromised keystore — and are found through LOOHAR_ANDROID_KEYSTORE_PROPERTIES,
+// which points at a properties file written by scripts/android-keystore.mjs.
+//
+// When that variable is absent the release build is left unsigned rather than failing, so a
+// developer can still run `assembleRelease` locally; the build script refuses to publish an
+// unsigned artifact, which is where that check belongs.
+// Every build used to ship versionCode 1. Android decides what counts as an update by comparing
+// versionCode, so identical codes meant "newer version" had no meaning and an installer had no
+// basis to refuse a downgrade. These come from the build, which derives them from the commit
+// history so they only ever increase.
+def looharVersionCode = (System.getenv("LOOHAR_VERSION_CODE") ?: "1").toInteger()
+def looharVersionName = System.getenv("LOOHAR_VERSION_NAME") ?: "1.0"
+
+def looharKeystoreProperties = new Properties()
+def looharHasKeystore = false
+def looharKeystorePath = System.getenv("LOOHAR_ANDROID_KEYSTORE_PROPERTIES")
+if (looharKeystorePath) {
+    def looharKeystoreFile = file(looharKeystorePath)
+    if (looharKeystoreFile.exists()) {
+        looharKeystoreFile.withInputStream { looharKeystoreProperties.load(it) }
+        looharHasKeystore = true
+    }
+}
+
+android {
+    signingConfigs {
+        if (looharHasKeystore) {
+            release {
+                storeFile file(looharKeystoreProperties['storeFile'])
+                storePassword looharKeystoreProperties['storePassword']
+                keyAlias looharKeystoreProperties['keyAlias']
+                keyPassword looharKeystoreProperties['keyPassword']
+            }
+        }
+    }
+    namespace = "com.loohar.customer"
+    compileSdk = rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId "com.loohar.customer"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode looharVersionCode
+        versionName looharVersionName
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        aaptOptions {
+             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    buildTypes {
+        release {
+            if (looharHasKeystore) {
+                signingConfig signingConfigs.release
+            }
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+repositories {
+    flatDir{
+        dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(':capacitor-android')
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+    implementation project(':capacitor-cordova-android-plugins')
+}
+
+apply from: 'capacitor.build.gradle'
+
+try {
+    def servicesJSON = file('google-services.json')
+    if (servicesJSON.text) {
+        apply plugin: 'com.google.gms.google-services'
+    }
+} catch(Exception e) {
+    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}

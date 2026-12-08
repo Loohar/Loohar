@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { prisma } from "../config/prisma.js";
 
-export function recordAudit({ actorUserId, restaurantId, action, entityType, entityId, metadata }) {
-  return prisma.auditLog.create({
+export function recordAudit({ actorUserId, restaurantId, action, entityType, entityId, metadata, tx = prisma }) {
+  return tx.auditLog.create({
     data: {
       actorUserId,
       restaurantId,

@@ -2,7 +2,7 @@
 // Capacitor project (apps/mobile/<app>). The apps are the web product in a native shell: same
 // screens, same API, same server-computed money.
 //
-//   node scripts/build-native-apps.mjs --app pos|driver|all --env staging|production
+//   node scripts/build-native-apps.mjs --app pos|driver|restaurant|customer|all --env staging|production
 //
 // Inside the app the page origin is capacitor://localhost (iOS) or https://localhost (Android), so
 // every API, health and realtime endpoint must be absolute. A relative "/health" would resolve to the
@@ -16,7 +16,7 @@ const ENVIRONMENTS = {
   staging: "https://loohar-api-staging.onrender.com",
   production: "https://loohar-api.onrender.com"
 };
-const APPS = ["pos", "driver", "restaurant"];
+const APPS = ["pos", "driver", "restaurant", "customer"];
 
 function argument(name, fallback) {
   const index = process.argv.indexOf(`--${name}`);
@@ -30,9 +30,18 @@ if (!apiOrigin) {
   console.error(`Unknown --env ${environment}. Use one of: ${Object.keys(ENVIRONMENTS).join(", ")}.`);
   process.exit(1);
 }
-const apps = selected === "all" ? APPS : [selected];
+// "all" is the operator apps. The customer app is a consumer release with its own approval, so it is
+// only built when asked for by name.
+const apps = selected === "all" ? APPS.filter((app) => app !== "customer") : [selected];
 if (!apps.every((app) => APPS.includes(app))) {
-  console.error(`Unknown --app ${selected}. Use pos, driver or all.`);
+  console.error(`Unknown --app ${selected}. Use pos, driver, restaurant, customer or all.`);
+  process.exit(1);
+}
+
+// The customer app has not been approved for production. Building it against production needs an
+// explicit owner decision, recorded by setting LOOHAR_ALLOW_PRODUCTION_CUSTOMER_APP=true.
+if (apps.includes("customer") && environment === "production" && process.env.LOOHAR_ALLOW_PRODUCTION_CUSTOMER_APP !== "true") {
+  console.error("The customer app is staging-only until the owner approves a production build (LOOHAR_ALLOW_PRODUCTION_CUSTOMER_APP=true).");
   process.exit(1);
 }
 

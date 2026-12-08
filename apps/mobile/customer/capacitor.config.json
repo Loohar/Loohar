@@ -1,0 +1,12 @@
+{
+  "appId": "com.loohar.customer",
+  "appName": "Loohar Customer",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https",
+    "hostname": "localhost"
+  },
+  "android": {
+    "webContentsDebuggingEnabled": false
+  }
+}

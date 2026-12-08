@@ -431,6 +431,7 @@ model User {
   passwordChangedAt DateTime?
   accessExpiresAt   DateTime?
   lastLoginAt    DateTime?
+  deletedAt      DateTime?
   sessionVersion Int              @default(0)
   mfaEnabled      Boolean          @default(false)
   mfaSetupStatus  String           @default("NOT_CONFIGURED")
@@ -666,6 +667,7 @@ model Customer {
   birthday           DateTime?
   favoriteOrdersJson Json?
   favoriteItemsJson  Json?
+  anonymizedAt       DateTime?
   restaurant         Restaurant      @relation(fields: [restaurantId], references: [id])
   user               User?           @relation(fields: [userId], references: [id])
   orders             Order[]
