@@ -105,6 +105,7 @@ import { normalizedPosError, posCanManageSubscription } from "./shared/posErrorM
 import { otpauthQrDataUrl } from "./shared/otpauthQr.js";
 import { checkForUpdate, dismissUpdate } from "./shared/nativeAppUpdate.js";
 import { isNativeApp as isNativeAppShell } from "./shared/nativeApp.js";
+import { dispatchThroughQueue, printQueueEnabled } from "./shared/printQueueRuntime.js";
 
 const platformNavItems = [
   { id: "admin", label: "Master Admin", icon: Shield },
@@ -11009,7 +11010,7 @@ function ReceiptPrintDocument({ receipt }) {
   );
 }
 
-function RestaurantReceiptPreviewPage({ apiOnline, token, restaurantId, orderId, onBack }) {
+function RestaurantReceiptPreviewPage({ apiOnline, token, restaurantId, orderId, onBack, user = null }) {
   const initialQuery = new window.URLSearchParams(window.location.search);
   const [selectedFormat, setSelectedFormat] = useState(initialQuery.get("format") === "58mm" ? "58mm" : "80mm");
   const [receipt, setReceipt] = useState(null);
@@ -11063,7 +11064,24 @@ function RestaurantReceiptPreviewPage({ apiOnline, token, restaurantId, orderId,
       });
       setReceipt(payload.receipt);
       setMessage(reprint ? "Reprint authorized." : "Receipt print authorized.");
-      window.setTimeout(() => window.print(), 150);
+      // Printer queue is off unless VITE_PRINTER_QUEUE_ENABLED is set. When off, or when no printer routing
+      // is configured, the browser print below is exactly the previous behaviour.
+      let queued = { handled: false };
+      if (printQueueEnabled) {
+        try {
+          const printerPayload = await api(`/api/restaurants/${restaurantId}/printing`, { token });
+          queued = await dispatchThroughQueue({
+            settings: printerPayload.settings, order: { id: orderId, orderNumber: payload.printJob?.orderNumber }, kind,
+            ticketText: payload.printJob?.ticket || "", isReprint: reprint, actor: { id: user?.id, role: user?.role },
+            reason: reprint ? "Reprint requested at register" : null
+          });
+        } catch (queueError) {
+          setError(`Printer queue: ${queueError.message}`);
+          return;
+        }
+      }
+      if (queued.handled) setMessage(reprint ? "Reprint queued." : "Sent to printer queue.");
+      else window.setTimeout(() => window.print(), 150);
     } catch (printError) {
       setError(printError.message);
     } finally {
@@ -12760,6 +12778,7 @@ function RestaurantApp({ apiOnline, apiMode, authReady, token, user, initialSlug
           token={token}
           restaurantId={restaurantId}
           orderId={decodeURIComponent(receiptRouteMatch[1])}
+          user={user}
           onBack={() => navigateInApp(`${restaurantBasePath}/orders`)}
         />
       </RestaurantPageComponent>
