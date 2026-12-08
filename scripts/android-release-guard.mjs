@@ -13,7 +13,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } 
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-export const APPS = { pos: "com.loohar.pos", restaurant: "com.loohar.restaurant", driver: "com.loohar.driver" };
+export const APPS = { pos: "com.loohar.pos", restaurant: "com.loohar.restaurant", driver: "com.loohar.driver", customer: "com.loohar.customer" };
 export const API_HOSTS = {
   staging: "loohar-api-staging.onrender.com",
   production: "loohar-api.onrender.com"

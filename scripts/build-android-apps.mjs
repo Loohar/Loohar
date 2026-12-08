@@ -23,7 +23,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { checkProject, scanTarget } from "./android-release-guard.mjs";
 
-const APPS = ["pos", "driver", "restaurant"];
+const APPS = ["pos", "driver", "restaurant", "customer"];
 const root = resolve(import.meta.dirname, "..");
 
 // Android compares versionCode to decide what is an update, so it must only ever increase. The
