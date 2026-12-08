@@ -4,10 +4,11 @@
 //
 // Inputs are private mode-600 files made by generate-staging-admin-sql.mjs and provision-staging-accounts.mjs.
 // Two-step sign-in is never bypassed: the test enrols each automation administrator through the normal API and
-// stores the new key in a private file next to the input (mode 600). Nothing secret is printed.
+// stores the new key in the macOS Keychain. Nothing secret is printed.
 // Every check records the HTTP status and error code it observed. A check is only reported as passed when it was run.
-import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { keychainBackend, loadAccounts, secretName } from "./lib/credential-store.mjs";
 import { base32Decode, generateTotp, totpStep } from "../apps/api/src/services/mfaService.js";
 
 const STAGING_API = "https://loohar-api-staging.onrender.com";
@@ -41,26 +42,20 @@ const tok = (r) => r.json.accessToken || r.json.token || "";
 const secretKeys = ["passwordHash", "mfaSecret", "mfaPendingSecret", "temporaryPassword", "tokenHash"];
 const leaksSecrets = (text) => secretKeys.some((key) => text.includes(`"${key}"`));
 
-function parseAdmins(file) {
-  const text = readFileSync(file, "utf8");
-  const out = {};
-  for (const block of text.split(/\n(?=auto-)/)) {
-    const label = (block.match(/^(auto-[a-z-]+)/) || [])[1];
-    const email = (block.match(/email:\s*(\S+)/) || [])[1];
-    const password = (block.match(/password:\s*(\S+)/) || [])[1];
-    if (label && email && password) out[label.replace("auto-", "")] = { email, password };
-  }
-  return out;
-}
 function parseOwner(file) {
   const text = readFileSync(file, "utf8");
   const get = (key) => (text.match(new RegExp(`^${key}:\\s+(\\S+)`, "m")) || [])[1];
   return { email: get("email"), password: get("password"), secret: get("mfa secret"), restaurantId: get("restaurantId") };
 }
-const mfaFile = join(dirname(adminsFile), `${adminsFile.split("/").pop().replace(".txt", "")}-mfa.txt`);
+// Administrator passwords and new two-step keys stay in the Keychain; nothing secret is written to disk.
+const store = keychainBackend();
+const { run, accounts: admins } = loadAccounts(adminsFile, store);
 const mfaKeys = {};
-if (existsSync(mfaFile)) for (const line of readFileSync(mfaFile, "utf8").split("\n")) { const [k, v] = line.split(/\s+/); if (k && v) mfaKeys[k] = v; }
-function saveKeys() { writeFileSync(mfaFile, Object.entries(mfaKeys).map(([k, v]) => `${k} ${v}`).join("\n") + "\n", { mode: 0o600 }); chmodSync(mfaFile, 0o600); }
+for (const label of Object.keys(admins)) {
+  const key = store.get(secretName(run, admins[label].label, "mfa"));
+  if (key) mfaKeys[label] = key.reveal();
+}
+function saveKeys() { for (const [label, value] of Object.entries(mfaKeys)) store.set(secretName(run, admins[label].label, "mfa"), value); }
 const codeAt = (secret, offset = 0) => generateTotp(base32Decode(secret), totpStep() + offset);
 let lastStepUsed = new Map();
 async function freshCode(label) {
@@ -74,7 +69,6 @@ async function freshCode(label) {
   throw new Error("no fresh step");
 }
 
-const admins = parseAdmins(adminsFile);
 const tenantA = parseOwner(tenantAFile);
 const tenantB = parseOwner(tenantBFile);
 const labels = ["owner-a", "owner-b", "support", "auditor", "short"];
@@ -83,7 +77,8 @@ for (const label of labels) if (!admins[label]) { console.error(`Missing ${label
 // ---------- 1. Mandatory two-step enrolment and enforcement ----------
 const sessions = {};
 async function signIn(label) {
-  const { email, password } = admins[label];
+  const { email } = admins[label];
+  const password = admins[label].password.reveal();
   const login = await call("POST", "/api/auth/login", { body: { email, password } });
   if (login.json.mfaRequired) {
     const verify = await call("POST", "/api/auth/mfa/verify", { body: { mfaToken: login.json.mfaToken, code: await freshCode(label) } });
@@ -93,7 +88,8 @@ async function signIn(label) {
 }
 for (const label of labels) {
   if (mfaKeys[label]) continue;
-  const { email, password } = admins[label];
+  const { email } = admins[label];
+  const password = admins[label].password.reveal();
   const login = await call("POST", "/api/auth/login", { body: { email, password } });
   const limited = tok(login);
   check(`MFA-01-${label}`, "mfa", `${label}: first sign-in does not grant a full session (enrolment required)`, login.status === 200 && Boolean(limited) && !login.json.mfaRequired, `status ${login.status}`);
@@ -293,7 +289,7 @@ const afterDisable = await call("GET", "/api/auth/me", { token: t3 });
 check("SUP-25", "support", "the open support session is revoked immediately when its administrator is disabled", afterDisable.status === 401 || afterDisable.status === 403, `status ${afterDisable.status} code ${afterDisable.code}`);
 const supportOldToken = await call("GET", "/api/admin/me/permissions", { token: sessions["support"] });
 check("SUP-26", "support", "the disabled administrator's own token also stops", [401, 403].includes(supportOldToken.status), `status ${supportOldToken.status} code ${supportOldToken.code}`);
-const supportLogin = await call("POST", "/api/auth/login", { body: { email: admins.support.email, password: admins.support.password } });
+const supportLogin = await call("POST", "/api/auth/login", { body: { email: admins.support.email, password: admins.support.password.reveal() } });
 check("SUP-27", "support", "the disabled administrator cannot sign in", supportLogin.status === 403, `status ${supportLogin.status} code ${supportLogin.code}`);
 
 // Natural expiry: a 5-minute session.
