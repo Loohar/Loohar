@@ -298,12 +298,12 @@ check("SUP-27", "support", "the disabled administrator cannot sign in", supportL
 const open4 = await A("owner-a", "POST", `/restaurants/${tenantA.restaurantId}/support-sessions`, { reason: "Staging test of natural session expiry", durationMinutes: 5 });
 const t4 = open4.json.accessToken;
 check("SUP-28", "support", "owner-a opens a 5 minute session for the expiry test", open4.status === 201, `status ${open4.status}`);
-if (waitExpiry && t4) {
+if (t4) {
   console.log("Waiting for the 5 minute support session to expire...");
   await sleep(5 * 60_000 + 15_000);
   const expired = await call("GET", "/api/auth/me", { token: t4 });
   check("SUP-29", "support", "the support session token stops working at its expiry time", expired.status === 401, `status ${expired.status} code ${expired.code}`);
-} else skip("SUP-29", "support", "natural expiry of a support session", "run with --wait-expiry");
+} else skip("SUP-29", "support", "natural expiry of a support session", "no session was opened");
 
 // ---------- 5. Temporary account expiry and token invalidation ----------
 const shortInfo = await call("GET", "/api/admin/me/permissions", { token: sessions["short"] });
