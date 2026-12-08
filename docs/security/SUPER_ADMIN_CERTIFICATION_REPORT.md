@@ -172,3 +172,17 @@ Reclassified:
 **Result: 97 passed, 0 failed, 0 skipped, 3 unverified. Not complete certification.**
 Added the same day: both restaurant owners are refused on the other's support history, POS devices, POS config, staff and orders (403), and no token gets 401. This is owner isolation; it does not replace SUP-08/09 (support session).
 To close: fresh accounts, the corrected suite and `scripts/staging-step-up-e2e.mjs` from `loohar-credential-safety-v01`.
+
+## Final consolidated result for staging candidate 4c4f0fe (2026-12-08, run 2ee7b3)
+
+119 unique scenario identifiers across all 2026-12-08 runs; the latest result of every one is PASS. Counts of individual runs overlap and must not be added.
+
+- Closed from the earlier list: STEP-01 (403 without recent confirmation, 200 after), SUP-08, SUP-09, SUP-29.
+- Auditor: read permissions only; administrator status, role, creation and restaurant status changes refused. The earlier account that could disable users had been changed to Security Administrator by an approved change (audit log, 19:52 UTC).
+- Account expiry boundary: allowed 15 seconds before, refused 5 seconds after (AUTH_ACCOUNT_EXPIRED), sign-in refused.
+- Tenant data: restaurant B ACTIVE; status hash of the other 110 restaurants unchanged from the baseline taken before the run.
+- History kept: original 93/7 run, retests, one aborted run (password placeholder defect in the suite), one run that crashed near the end (undefined flag; remaining checks run separately) and one rejected step-up sign-in code.
+- Limits: the unused-refresh-token and owner-revocation expiry scenarios were not repeated in this run.
+
+**Not covered:** integration commit 483d3c9 and the later fix branches have not been deployed or certified on any hosted environment.
+Evidence: `Documents/Loohar/Release/evidence-2026-12-08-run2ee7b3/`.
