@@ -1,4 +1,5 @@
 import { prisma } from "../../config/prisma.js";
+import { settleCorrectionForRefund } from "../../services/correctionLedgerService.js";
 import { recordAudit } from "../../services/auditService.js";
 import { stripeRequest } from "../paymentProviders/stripeRest.js";
 
@@ -70,6 +71,7 @@ export async function sweepStalePendingRefunds({ olderThanMs = STALE_PENDING_REF
       continue;
     }
     result.resolved += 1;
+    await settleCorrectionForRefund(prisma, refund.id, terminal.status);
     await recordAudit({
       restaurantId: refund.restaurantId,
       action: "refund.resolved_by_sweep",

@@ -136,7 +136,7 @@ async function openRegister(r, user, label, openingCashCents, existingDevice = n
     drawer: () => prisma.cashDrawer.findUnique({ where: { id: device.cashDrawerId } }),
     quote: (lines, extra = {}) => post("/quotes", { orderType: "WALK_IN", locationId: r.location.id, lineItems: lines.map(([key, quantity = 1]) => ({ menuItemId: r.items[key].id, quantity })), ...extra }),
     pay: (quoteId, amountCents) => post("/payments/cash", { quoteId, amountCents }),
-    refund: (orderId, amountCents, reason = "Guest returned an item", key = randomBytes(16).toString("hex")) => post("/payments/cash/refund", { orderId, amountCents, reason }, { "idempotency-key": key })
+    refund: (orderId, amountCents, reason = "Guest returned an item", key = randomBytes(16).toString("hex")) => post("/payments/cash/refund", { orderId, amountCents, reason, reasonCode: "CUSTOMER_COMPLAINT" }, { "idempotency-key": key })
   };
 }
 
@@ -297,7 +297,7 @@ test("cash refunds need permission, a reason and a key, and keep the original sa
   assert.equal((await S.till.refund(sale.orderId, -1)).json.code, "POS_CASH_REFUND_AMOUNT_INVALID");
   assert.equal((await S.till.refund(sale.orderId, 0)).json.code, "POS_CASH_REFUND_AMOUNT_INVALID");
   assert.equal((await S.till.refund(sale.orderId, 10.5)).json.code, "POS_CASH_REFUND_AMOUNT_INVALID");
-  assert.equal((await S.till.post("/payments/cash/refund", { orderId: sale.orderId, amountCents: 100, reason: "no key" })).json.code, "REFUND_IDEMPOTENCY_KEY_REQUIRED");
+  assert.equal((await S.till.post("/payments/cash/refund", { orderId: sale.orderId, amountCents: 100, reason: "no key", reasonCode: "CUSTOMER_COMPLAINT" })).json.code, "REFUND_IDEMPOTENCY_KEY_REQUIRED");
   assert.equal((await S.till.refund(sale.orderId, 10801)).json.code, "POS_CASH_REFUND_EXCEEDS_BALANCE");
   assert.equal((await counts(S.a.restaurant.id)).refunds, 0);
 
@@ -409,7 +409,7 @@ test("another restaurant cannot refund or read this sale", async () => {
   const tillB = await openRegister(S.b, S.managerB, "till-b", 50000);
   const attempt = await tillB.refund(S.sales[1].orderId, 100);
   assert.equal(attempt.status, 404);
-  const throughA = await call("POST", `/api/restaurants/${S.a.restaurant.id}/pos/payments/cash/refund`, { token: S.managerB.token, headers: { ...tillB.headers, "idempotency-key": randomBytes(16).toString("hex") }, body: { orderId: S.sales[1].orderId, amountCents: 100, reason: "cross tenant" } });
+  const throughA = await call("POST", `/api/restaurants/${S.a.restaurant.id}/pos/payments/cash/refund`, { token: S.managerB.token, headers: { ...tillB.headers, "idempotency-key": randomBytes(16).toString("hex") }, body: { orderId: S.sales[1].orderId, amountCents: 100, reason: "cross tenant", reasonCode: "CUSTOMER_COMPLAINT" } });
   assert.ok([401, 403, 404].includes(throughA.status), `cross-restaurant path returned ${throughA.status}`);
   assert.equal((await tillB.drawer()).currentBalanceCents, 50000);
 });
@@ -708,13 +708,13 @@ test("a sale entered in error is voided as a linked correction, once, with the c
   const total = quoted.json.quote.totalCents;
   const original = await prisma.restaurantOrderPayment.findUnique({ where: { orderId } });
   const drawerBefore = (await till.drawer()).currentBalanceCents;
-  const voidSale = (amount, key, kind = "VOID_ENTERED_IN_ERROR") => till.post("/payments/cash/refund", { orderId, amountCents: amount, reason: "Rung up on the wrong table", correctionKind: kind }, { "idempotency-key": key });
+  const voidSale = (amount, key, kind = "VOID_ENTERED_IN_ERROR") => till.post("/payments/cash/refund", { orderId, amountCents: amount, reason: "Rung up on the wrong table", reasonCode: "ENTERED_IN_ERROR", correctionKind: kind }, { "idempotency-key": key });
 
   assert.equal((await voidSale(total, randomBytes(16).toString("hex"), "MADE_UP")).status, 400, "unknown correction type");
   const partial = await voidSale(total - 1, randomBytes(16).toString("hex"));
   assert.deepEqual([partial.status, partial.json.code], [409, "POS_CORRECTION_NOT_FULL_SALE"]);
   const asServer = (S.corrServer = S.serverReg);
-  const denied = await asServer.post("/payments/cash/refund", { orderId, amountCents: total, reason: "Rung up on the wrong table", correctionKind: "VOID_ENTERED_IN_ERROR" }, { "idempotency-key": randomBytes(16).toString("hex") });
+  const denied = await asServer.post("/payments/cash/refund", { orderId, amountCents: total, reason: "Rung up on the wrong table", reasonCode: "ENTERED_IN_ERROR", correctionKind: "VOID_ENTERED_IN_ERROR" }, { "idempotency-key": randomBytes(16).toString("hex") });
   assert.equal(denied.status, 403, "a server cannot void");
   assert.equal(await prisma.financialCorrection.count({ where: { orderId } }), 0, "refused attempts leave no record");
 

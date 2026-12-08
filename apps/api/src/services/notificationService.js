@@ -53,6 +53,9 @@ function renderEmail({ subject, template, data = {} }) {
       : `<p>Welcome to ${escapeHtml(platformName)}.</p><p>Your account is ready. Ask your platform owner to send a password setup link if you cannot sign in.</p>`;
   } else if (template === "device_alert") {
     body = `<p>${escapeHtml(data.headline || "Device status change")}</p><p>${escapeHtml(data.detail || "")}</p>`;
+  } else if (template === "finance_alert") {
+    const lines = Array.isArray(data.lines) ? data.lines : [];
+    body = `<p>${escapeHtml(data.headline || "Financial activity needs your attention.")}</p><ul>${lines.map((line) => `<li>${escapeHtml(line)}</li>`).join("")}</ul>`;
   } else if (template === "order_receipt" && data.receipt) {
     return renderOrderReceiptEmail({ receipt: data.receipt, platformName, trackingUrl: data.trackingUrl || "" });
   } else if (template === "password_reset") {

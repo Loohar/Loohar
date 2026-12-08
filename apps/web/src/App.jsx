@@ -9937,7 +9937,7 @@ function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, user, re
     const attempt = `${order.id}:${amountCents}:${correctionKind || "refund"}:${order.restaurantOrderPayment?.refunds?.length || 0}`;
     if (!refundKeysRef.current.has(attempt)) refundKeysRef.current.set(attempt, globalThis.crypto.randomUUID());
     try {
-      await posApi("/payments/cash/refund", { method: "POST", body: { orderId: order.id, amountCents, reason, ...(correctionKind ? { correctionKind } : {}) }, headers: { "idempotency-key": refundKeysRef.current.get(attempt) } });
+      await posApi("/payments/cash/refund", { method: "POST", body: { orderId: order.id, amountCents, reason, reasonCode: correctionKind === "VOID_ENTERED_IN_ERROR" ? "ENTERED_IN_ERROR" : correctionKind === "DUPLICATE_PAYMENT" ? "DUPLICATE_PAYMENT" : "OTHER_WITH_NOTE", ...(correctionKind ? { correctionKind } : {}) }, headers: { "idempotency-key": refundKeysRef.current.get(attempt) } });
     } catch (posError) {
       return { error: posError?.message || "The refund was not recorded." };
     }
@@ -12580,7 +12580,7 @@ function RestaurantApp({ apiOnline, apiMode, authReady, token, user, initialSlug
         method: "POST",
         token,
         headers: { "Idempotency-Key": attemptKey },
-        body: { orderId: payment.orderId, amountCents, reason: draft.reason || "requested_by_customer" }
+        body: { orderId: payment.orderId, amountCents, reason: draft.reason || "requested_by_customer", reasonCode: "OTHER_WITH_NOTE" }
       });
       refundAttemptKeysRef.current.delete(payment.id);
       const status = result?.refund?.status || "PENDING";

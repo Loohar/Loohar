@@ -4,7 +4,8 @@ import { prisma } from "../config/prisma.js";
 import { assertFeatureForRestaurant } from "../middleware/entitlements.js";
 import { requireAuth } from "../middleware/auth.js";
 import { recordAudit } from "../services/auditService.js";
-import { buildReceiptPayload, findOrderForTracking, issueOrderTrackingToken, limitedTrackingOrder, normalizeTipInput, receiptOrderInclude } from "../services/orderWorkflowService.js";
+import { setTipBeforePayment } from "../services/tipAdjustmentService.js";
+import { buildReceiptPayload, findOrderForTracking, issueOrderTrackingToken, limitedTrackingOrder, receiptOrderInclude } from "../services/orderWorkflowService.js";
 
 const router = Router();
 const restaurantRoles = new Set(["SUPER_ADMIN", "TENANT_OWNER", "RESTAURANT_ADMIN", "RESTAURANT_OWNER", "RESTAURANT_MANAGER", "CASHIER"]);
@@ -61,25 +62,8 @@ router.patch("/:orderId/tip", async (req, res, next) => {
     if (onlinePayment) {
       return res.status(409).json({ error: "Tips for card orders are set at checkout and cannot be changed here.", code: "ORDER_TIP_LOCKED" });
     }
-    const tipBreakdown = normalizeTipInput({ body: req.body, orderType: order.type, subtotalCents: order.subtotalCents });
-    const nextTotal = Math.max(0, order.subtotalCents - (order.discountCents || 0)) + (order.deliveryFeeCents || 0) + (order.taxCents || 0) + tipBreakdown.tipCents;
-    const updated = await prisma.order.update({
-      where: { id: order.id },
-      data: {
-        ...tipBreakdown,
-        tipUpdatedAt: new Date(),
-        totalCents: nextTotal,
-        payment: order.payment ? {
-          update: {
-            amountCents: nextTotal,
-            driverTipCents: tipBreakdown.driverTipCents,
-            restaurantNetCents: nextTotal - (order.payment.technologyFeeCents || 0) - tipBreakdown.driverTipCents
-          }
-        } : undefined
-      },
-      include: receiptOrderInclude()
-    });
-    await recordAudit({ restaurantId: order.restaurantId, action: "order.tip.updated", entityType: "Order", entityId: order.id, metadata: { source: "tracking_link" } });
+    const result = await setTipBeforePayment({ orderId: order.id, body: req.body, idempotencyKey: req.get("idempotency-key") || null });
+    const updated = result.changed ? await prisma.order.findUnique({ where: { id: order.id }, include: receiptOrderInclude() }) : order;
     res.json({ order: limitedTrackingOrder(updated) });
   } catch (error) {
     next(error);
