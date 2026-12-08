@@ -17,6 +17,8 @@ import {
   terminalPaymentStatus
 } from "../modules/posTerminal/posTerminalService.js";
 import {
+  POS_PERMISSION,
+  assertPosPermission,
   cardPaymentIntent,
   cashierPinStatus,
   cashPayment,

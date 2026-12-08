@@ -108,6 +108,7 @@ import { isCustomerNativeApp, isNativeApp as isNativeAppShell } from "./shared/n
 import { dispatchThroughQueue, printQueueEnabled } from "./shared/printQueueRuntime.js";
 import { customerAppRouteDecision, nativeTrackingPath } from "./shared/customerAppRoutes.js";
 import AccountDeletePage from "./apps/customer/AccountDeletePage.jsx";
+import CustomerOfflineScreen from "./apps/customer/CustomerOfflineScreen.jsx";
 
 const platformNavItems = [
   { id: "admin", label: "Master Admin", icon: Shield },
@@ -16048,17 +16049,7 @@ export default function App() {
   if (isCustomerNativeApp()) {
     const routeDecision = customerAppRouteDecision(initialPath);
     if (!routeDecision.allowed) return <Redirecting to={routeDecision.redirectTo} />;
-    if (apiMode === "DEMO") {
-      return (
-        <div className="min-h-screen bg-[#f7f8fb] px-4 py-10 text-slate-700">
-          <main className="mx-auto max-w-md panel grid gap-4 text-center" role="alert">
-            <h1 className="panel-title">You appear to be offline</h1>
-            <p className="text-sm text-slate-500">Loohar needs a connection to show restaurants, menus and your orders. Check your connection and try again.</p>
-            <button className="button-primary justify-center" type="button" onClick={() => window.location.reload()}>Try again</button>
-          </main>
-        </div>
-      );
-    }
+    if (apiMode === "DEMO") return <CustomerOfflineScreen />;
   }
 
   if (isForgotPasswordRoute) {

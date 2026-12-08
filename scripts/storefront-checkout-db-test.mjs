@@ -17,7 +17,7 @@ if (!["127.0.0.1", "localhost", "::1"].includes(host)) {
 }
 Object.assign(process.env, { DATABASE_URL: databaseUrl, DIRECT_URL: databaseUrl, NODE_ENV: "test", JWT_SECRET: "local-storefront-test" });
 mock.module(new URL("../apps/api/src/middleware/entitlements.js", import.meta.url).href, {
-  namedExports: { assertFeatureForRestaurant: async () => true, featureGuard: () => (req, res, next) => next(), loadRestaurantEntitlements: async () => ({}) }
+  namedExports: { assertFeatureForRestaurant: async () => true, assertUsageWithinEntitlement: () => true, featureGuard: () => (req, res, next) => next(), loadRestaurantEntitlements: async () => ({}) }
 });
 
 const express = (await import("express")).default;

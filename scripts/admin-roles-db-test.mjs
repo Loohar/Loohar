@@ -274,7 +274,8 @@ async function posHeaders(owner, restaurantId, device) {
 test("connection state is derived from the last report: online, stale, offline, never seen, inactive", () => {
   const now = Date.now();
   assert.equal(fleet.connectionState({ status: "ACTIVE", lastHeartbeatAt: new Date(now - 60_000) }, now), "ONLINE");
-  assert.equal(fleet.connectionState({ status: "ACTIVE", lastSeenAt: new Date(now - 10 * 60_000) }, now), "STALE");
+  assert.equal(fleet.connectionState({ status: "ACTIVE", lastSeenAt: new Date(now - 4 * 60_000) }, now), "STALE");
+  assert.equal(fleet.connectionState({ status: "ACTIVE", lastSeenAt: new Date(now - 6 * 60_000) }, now), "OFFLINE");
   assert.equal(fleet.connectionState({ status: "ACTIVE", lastHeartbeatAt: new Date(now - 60 * 60_000) }, now), "OFFLINE");
   assert.equal(fleet.connectionState({ status: "ACTIVE" }, now), "NEVER_SEEN");
   assert.equal(fleet.connectionState({ status: "REVOKED", lastHeartbeatAt: new Date(now) }, now), "INACTIVE");
