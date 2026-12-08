@@ -108,6 +108,8 @@ import { isCustomerNativeApp, isNativeApp as isNativeAppShell } from "./shared/n
 import { dispatchThroughQueue, printQueueEnabled } from "./shared/printQueueRuntime.js";
 import { customerAppRouteDecision, nativeTrackingPath } from "./shared/customerAppRoutes.js";
 import AccountDeletePage from "./apps/customer/AccountDeletePage.jsx";
+import { printOutcomeMessage } from "../../shared/printing/dispatch.js";
+import { cashOutcomeUnknown, cashSaleSignature } from "./shared/posCashOutcome.js";
 import CustomerOfflineScreen from "./apps/customer/CustomerOfflineScreen.jsx";
 
 const platformNavItems = [
@@ -8695,6 +8697,7 @@ function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, user, re
   const inactivityTimerRef = useRef(null);
   const posSessionTokenRef = useRef("");
   const cashPaymentInFlightRef = useRef(false);
+  const unconfirmedCashSaleRef = useRef("");
   const offlineSyncInFlightRef = useRef(null);
   const offlineRetryTimerRef = useRef(null);
   const offlineRefreshPendingRef = useRef(false);
@@ -9787,11 +9790,16 @@ function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, user, re
 
   async function acceptCashPayment(amountCents) {
     if (cashPaymentInFlightRef.current) return;
+    const saleSignature = cashSaleSignature({ cart, orderType, tableNumber });
     const useOfflineCash = (!apiOnline || connectionFailed)
       && posSessionActive
       && posOfflineInitializationUsable(offlineInitialization);
     if (useOfflineCash && lastOrder?.id && !lastOrder.offlinePendingSync) {
       setError("Reconnect before settling an order that already exists in the cloud.");
+      return;
+    }
+    if (useOfflineCash && unconfirmedCashSaleRef.current === saleSignature) {
+      setError("This cash payment may already be recorded. Reconnect and check recent orders before taking it again.");
       return;
     }
     const paymentQuote = lastOrder ? null : quote;
@@ -9861,10 +9869,12 @@ function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, user, re
       }
       const order = payload.order || lastOrder;
       if (!order?.id) throw new Error("Cash was recorded, but the completed order could not be loaded.");
+      unconfirmedCashSaleRef.current = "";
       setLastOrder(order);
       setLastOrderReceiptKind("final");
       completeSuccessfulTransaction(order, payload);
     } catch (posError) {
+      if (!useOfflineCash) unconfirmedCashSaleRef.current = cashOutcomeUnknown(posError) ? saleSignature : "";
       setError(posError);
       setPaymentResult({ success: false, message: posError?.message || "Cash payment was not recorded." });
       dispatchWorkflow({ type: POS_EVENT.PAYMENT_FAILED, payload: { message: posError?.message } });
@@ -11143,8 +11153,11 @@ function RestaurantReceiptPreviewPage({ apiOnline, token, restaurantId, orderId,
           return;
         }
       }
-      if (queued.handled) setMessage(reprint ? "Reprint queued." : "Sent to printer queue.");
-      else window.setTimeout(() => window.print(), 150);
+      if (queued.handled) {
+        const outcome = printOutcomeMessage(queued.jobs);
+        if (outcome.ok) setMessage(outcome.text);
+        else setError(outcome.text);
+      } else window.setTimeout(() => window.print(), 150);
     } catch (printError) {
       setError(printError.message);
     } finally {

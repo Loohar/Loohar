@@ -53,5 +53,14 @@ export async function dispatchPrint({
     jobs.push(result);
   }
   await queue.processAll();
-  return { handled: true, jobs: jobs.map((j) => ({ key: j.job.key, duplicate: j.duplicate })) };
+  // Report what actually happened to each job, so the register never claims a ticket was sent when it was not.
+  const stored = new Map((await queue.list()).map((job) => [job.key, job.state]));
+  return { handled: true, jobs: jobs.map((j) => ({ key: j.job.key, duplicate: j.duplicate, state: stored.get(j.job.key) })) };
+}
+
+export function printOutcomeMessage(jobs = []) {
+  if (jobs.some((job) => job.state === "UNCERTAIN")) return { ok: false, text: "The printer did not confirm the ticket. Check the paper before printing again." };
+  if (jobs.some((job) => job.state === "FAILED")) return { ok: false, text: "The ticket was not printed. Check the printer." };
+  if (jobs.length && jobs.every((job) => job.state === "PRINTED")) return { ok: true, text: "Sent to printer." };
+  return { ok: false, text: "The ticket is waiting for the printer and has not printed yet." };
 }

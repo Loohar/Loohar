@@ -104,3 +104,9 @@ test("POS integration is guarded by the flag and keeps the browser print path", 
   assert.ok(plugin.includes('call.getInt("port", 9100)'));
   assert.ok(!/password|credential|token/i.test(plugin.replace(/No credentials[^\n]*|no credentials[^\n]*/g, "")));
 });
+
+test("the register message follows the real job state", async () => {
+  const { printOutcomeMessage } = await import("../apps/shared/printing/dispatch.js");
+  assert.equal(printOutcomeMessage([{ state: "PRINTED" }]).ok, true);
+  for (const state of ["QUEUED", "RETRY_WAIT", "FAILED", "UNCERTAIN", undefined]) assert.equal(printOutcomeMessage([{ state }]).ok, false);
+});
