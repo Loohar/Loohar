@@ -10,6 +10,7 @@ export const NOTIFY_LABELS = {
   HIGH_VALUE_REFUND: "High-value refund or void",
   CLOSED_DAY_CORRECTION: "Correction to a closed business day",
   CHARGEBACK_ADJUSTMENT: "Chargeback adjustment",
+  CHARGEBACK_REVERSAL: "Chargeback reversal",
   UNUSUAL_REFUND_RATE: "Unusual number of refunds by one employee",
   DAY_CLOSE_DISCREPANCY: "Business day closed with an acknowledged difference"
 };
