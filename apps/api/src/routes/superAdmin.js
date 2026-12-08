@@ -694,6 +694,15 @@ router.patch("/users/:userId/status", async (req, res, next) => {
     if (existing.role === "SUPER_ADMIN" && status !== "ACTIVE" && existing.id === req.user.id) {
       return res.status(400).json({ error: "You cannot disable your own Super Admin account." });
     }
+    // Disabling or restoring an administrator is administrator management, not user security support.
+    if (existing.role === "SUPER_ADMIN") {
+      if (!req.adminPermissions?.includes("admin.manage")) {
+        return res.status(403).json({ error: "Only a platform owner can change an administrator's status.", code: "ADMIN_PERMISSION_DENIED" });
+      }
+      if (status !== "ACTIVE" && effectiveAdminRole(existing) === "PLATFORM_OWNER" && await activeOwnerCount(existing.id) < 1) {
+        return res.status(409).json({ error: "The last platform owner cannot be disabled.", code: "ADMIN_LAST_OWNER" });
+      }
+    }
     const revokesSessions = ["DISABLED", "PASSWORD_RESET_REQUIRED", "SUSPENDED", "DELETED"].includes(status);
     const user = await prisma.user.update({
       where: { id: existing.id },

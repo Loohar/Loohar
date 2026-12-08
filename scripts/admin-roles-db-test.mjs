@@ -210,6 +210,22 @@ test("administrator roles cannot be escalated: no self-change, owner-only, exact
   assert.equal((await prisma.user.findUnique({ where: { id: owner.id } })).adminRole, "PLATFORM_ADMIN");
 });
 
+test("only a platform owner can change another administrator's status, and the last owner cannot be disabled", async () => {
+  const security = await makeUser("SUPER_ADMIN", null, "status-security");
+  await prisma.user.update({ where: { id: security.id }, data: { adminRole: "SECURITY_ADMIN" } });
+  const target = await makeUser("SUPER_ADMIN", null, "status-target-owner");
+  await fresh(security);
+  for (const status of ["DISABLED", "ACTIVE", "SUSPENDED", "DELETED"]) {
+    const refused = await A(security.token, "PATCH", `/users/${target.id}/status`, { status });
+    assert.equal(refused.status, 403, status);
+    assert.equal(refused.json.code, "ADMIN_PERMISSION_DENIED", status);
+  }
+  assert.equal((await prisma.user.findUnique({ where: { id: target.id } })).status, "ACTIVE");
+  // Security administrators still manage ordinary users.
+  const staff = await makeUser("RESTAURANT_OWNER", made.r1.id, "status-restaurant-user");
+  assert.equal((await A(security.token, "PATCH", `/users/${staff.id}/status`, { status: "DISABLED" })).status, 200);
+});
+
 test("creating an administrator needs an owner and an approval and starts with a forced password change", async () => {
   const legacy = made.legacy;
   const second = admins.FINANCIAL_OPERATIONS; // cannot decide admin.create
