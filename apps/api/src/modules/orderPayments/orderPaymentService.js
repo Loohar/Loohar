@@ -1291,13 +1291,19 @@ async function applyStripeConnectEvent({ eventType, object, accountObject, accou
     if (!restaurantRefund) return { received: true, ...(await mirrorProviderRefund({ payment, object })) };
     const updatedRefund = await prisma.restaurantRefund.update({
       where: { id: restaurantRefund.id },
-      data: { providerRefundId: restaurantRefund.providerRefundId || object.id, ...refundStatusFromProvider(object.status) }
+      data: {
+        providerRefundId: restaurantRefund.providerRefundId || object.id,
+        // Events can arrive out of order: a late "pending" must not reopen a refund that already succeeded.
+        ...(restaurantRefund.status === "SUCCEEDED" && refundStatusFromProvider(object.status).status === "PENDING" ? {} : refundStatusFromProvider(object.status))
+      }
     });
     await settleCorrectionForRefund(prisma, updatedRefund.id, updatedRefund.status);
     return { received: true, refundUpdated: true };
   }
   if (eventType === "charge.refunded") {
     const refundedAmount = Number(object.amount_refunded || 0);
+    // amount_refunded only grows, so an older event must not downgrade a fully refunded payment.
+    if (payment.status === "REFUNDED") return { received: true, ignored: true, reason: "payment_already_refunded" };
     await prisma.restaurantOrderPayment.update({
       where: { id: payment.id },
       data: {

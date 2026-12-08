@@ -6,7 +6,7 @@
 // of what was captured and can only change through the staff correction flow.
 import crypto from "node:crypto";
 import { prisma } from "../config/prisma.js";
-import { appendCorrection, businessDateFor, dayCloseFor, loadPolicy, resolveTimeZone } from "./correctionLedgerService.js";
+import { appendCorrection, businessDateFor, dayCloseFor, loadPolicy, resolveTimeZone, correctionKeyHash, correctionRequestHash } from "./correctionLedgerService.js";
 import { normalizeTipInput } from "./orderWorkflowService.js";
 import { httpError } from "./posService.js";
 
@@ -52,6 +52,13 @@ export async function setTipBeforePayment({ orderId, body, idempotencyKey = null
     const before = tipSnapshot(order, order.payment);
     const deltaCents = next.tipCents - (order.tipCents || 0);
     const key = idempotencyKey || `tip:${order.id}:${order.tipUpdatedAt ? order.tipUpdatedAt.toISOString() : "none"}:${next.restaurantTipCents}:${next.driverTipCents}`;
+    const request = { orderId: order.id, restaurantTipCents: next.restaurantTipCents, driverTipCents: next.driverTipCents };
+    // Check the key before changing anything: a late retry of an older request must not undo a newer tip.
+    const prior = await tx.financialCorrectionEntry.findUnique({ where: { idempotencyKeyHash: correctionKeyHash(order.restaurantId, key) } });
+    if (prior) {
+      if (prior.requestHash !== correctionRequestHash(request)) throw httpError("This Idempotency-Key was already used for a different correction.", 409, { code: "CORRECTION_IDEMPOTENCY_KEY_REUSED" });
+      return { order, changed: false, replayed: true, correction: prior };
+    }
     const policy = await loadPolicy(tx, order.restaurantId, now);
     const updated = await tx.order.update({
       where: { id: order.id },
@@ -77,7 +84,7 @@ export async function setTipBeforePayment({ orderId, body, idempotencyKey = null
       orderId: order.id,
       legacyPaymentId: order.payment?.id || null,
       idempotencyKey: key,
-      request: { orderId: order.id, restaurantTipCents: next.restaurantTipCents, driverTipCents: next.driverTipCents },
+      request,
       reasonCode: "CUSTOMER_TIP_CHOICE",
       reasonNote: "Customer changed the tip from the tracking link before payment.",
       amountCents: deltaCents,

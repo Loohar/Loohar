@@ -23,7 +23,7 @@ export function tenderOf(payment) {
 }
 
 // Pure: turns collected facts into the reconciliation result.
-export function reconcile({ unledgeredRefunds = [], cashRefundLedgerCents = 0, cashRefundCorrectionCents = 0, drawerDiscrepancyCents = 0, openSessions = 0, openShifts = 0, pendingRefunds = 0 }) {
+export function reconcile({ unledgeredRefunds = [], cashRefundLedgerCents = 0, cashRefundCorrectionCents = 0, drawerDiscrepancyCents = 0, drawerAbsoluteCents = Math.abs(drawerDiscrepancyCents), openSessions = 0, openShifts = 0, pendingRefunds = 0 }) {
   const unledgeredRefundCents = unledgeredRefunds.reduce((sum, r) => sum + r.amountCents, 0);
   // Cash refunds come out of the drawer as negative ledger rows; the correction ledger records the same refund.
   const cashParityDiffCents = Math.abs(cashRefundLedgerCents) - Math.abs(cashRefundCorrectionCents);
@@ -31,7 +31,8 @@ export function reconcile({ unledgeredRefunds = [], cashRefundLedgerCents = 0, c
   if (openSessions) blockers.push({ code: "DRAWER_SESSIONS_OPEN", count: openSessions });
   if (openShifts) blockers.push({ code: "SHIFTS_OPEN", count: openShifts });
   if (pendingRefunds) blockers.push({ code: "REFUNDS_PENDING", count: pendingRefunds });
-  const discrepancyCents = unledgeredRefundCents + cashParityDiffCents + drawerDiscrepancyCents;
+  // Gross size of every difference: a shortage must never cancel an overage or an unrecorded refund.
+  const discrepancyCents = Math.abs(unledgeredRefundCents) + Math.abs(cashParityDiffCents) + drawerAbsoluteCents;
   return { unledgeredRefundCount: unledgeredRefunds.length, unledgeredRefundCents, cashParityDiffCents, drawerDiscrepancyCents, discrepancyCents, blockers, balanced: discrepancyCents === 0 && blockers.length === 0 };
 }
 
@@ -54,7 +55,7 @@ async function collect({ client, restaurantId, locationId, businessDate, timeZon
   }
   const day = new Date(`${businessDate}T00:00:00Z`);
   const entries = await client.financialCorrectionEntry.findMany({
-    where: { restaurantId, postedBusinessDate: day, ...(locationId ? { locationId } : {}) },
+    where: { restaurantId, postedBusinessDate: day, status: { not: "FAILED" }, ...(locationId ? { locationId } : {}) },
     select: { kind: true, amountCents: true, taxDeltaCents: true, tipDeltaCents: true, businessDate: true, tender: true, cashLedgerEntryId: true }
   });
   const corrections = { count: entries.length, byKind: {}, amountCents: 0, taxDeltaCents: 0, tipDeltaCents: 0, priorPeriodCount: 0, priorPeriodAmountCents: 0, cashRefundCents: 0 };
@@ -79,8 +80,10 @@ async function collect({ client, restaurantId, locationId, businessDate, timeZon
   const openSessions = await client.cashDrawerSession.count({ where: { ...sessionScope, closedAt: null, openedAt: { lt: to } } });
   const openShifts = await client.employeeShift.count({ where: { ...sessionScope, status: { in: ["OPEN", "PAUSED"] }, openedAt: { lt: to } } });
   const drawerDiscrepancyCents = closedSessions.reduce((sum, s) => sum + (s.discrepancyCents || 0), 0);
-  const reconciliation = reconcile({ unledgeredRefunds, cashRefundLedgerCents, cashRefundCorrectionCents: corrections.cashRefundCents, drawerDiscrepancyCents, openSessions, openShifts, pendingRefunds });
-  const totals = { businessDate, timeZone, sales, corrections, netCollectedCents: sales.capturedCents + corrections.amountCents, closedDrawerSessions: closedSessions.length };
+  const reconciliation = reconcile({ unledgeredRefunds, cashRefundLedgerCents, cashRefundCorrectionCents: corrections.cashRefundCents, drawerDiscrepancyCents, drawerAbsoluteCents: closedSessions.reduce((sum, s) => sum + Math.abs(s.discrepancyCents || 0), 0), openSessions, openShifts, pendingRefunds });
+  // A tip chosen before payment is already part of the captured amount, so it is not added again.
+  const netCollectedCents = sales.capturedCents + corrections.amountCents - (corrections.byKind.TIP_ADJUSTMENT?.amountCents || 0);
+  const totals = { businessDate, timeZone, sales, corrections, netCollectedCents, closedDrawerSessions: closedSessions.length };
   return { totals, reconciliation, unledgeredRefundIds: unledgeredRefunds.map((r) => r.id) };
 }
 

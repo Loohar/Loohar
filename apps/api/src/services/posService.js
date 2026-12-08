@@ -1445,8 +1445,21 @@ export async function settleCashOrderTransaction({
   cashDrawer,
   settlement,
   cashTender,
-  timing = {}
+  timing = {},
+  allowClosedShift = false
 }) {
+  // Lock the payment, then the drawer (the same order as cash refunds), and recheck both: a card
+  // webhook or a shift close may have landed since the caller read them.
+  const [heldPayment] = await tx.$queryRaw`SELECT provider::text AS provider, status::text AS status FROM "RestaurantOrderPayment" WHERE "orderId" = ${order.id} FOR UPDATE`;
+  if (heldPayment && heldPayment.provider !== "MANUAL" && ["PAID", "PARTIALLY_REFUNDED", "REFUNDED"].includes(heldPayment.status)) {
+    throw httpError("This order is already paid.", 409, { code: "POS_ORDER_ALREADY_PAID" });
+  }
+  await tx.$queryRaw`SELECT id FROM "CashDrawer" WHERE id = ${cashDrawer.id} FOR UPDATE`;
+  const currentShiftRow = await tx.employeeShift.findUnique({ where: { id: shift.id }, select: { status: true, closedAt: true } });
+  const shiftClosedNow = Boolean(currentShiftRow?.closedAt) || currentShiftRow?.status === "CLOSED";
+  if (shiftClosedNow && !allowClosedShift && !shift.closedAt && shift.status !== "CLOSED") {
+    throw httpError("This shift has been closed. Open a shift before taking cash.", 409, { code: "POS_SHIFT_ALREADY_CLOSED" });
+  }
   const existingPayment = order.payment;
   const paidAt = new Date();
   const paymentData = {
@@ -1538,7 +1551,7 @@ export async function settleCashOrderTransaction({
   // system above what was actually counted. The sale and its ledger entry are still recorded,
   // because the money is real; the counted balance is left alone and the caller flags it, since the
   // closed shift's variance was computed without this sale.
-  const settledAfterShiftClose = Boolean(shift.closedAt) || shift.status === "CLOSED";
+  const settledAfterShiftClose = shiftClosedNow;
   if (!settledAfterShiftClose) {
     await tx.cashDrawer.update({
       where: { id: cashDrawer.id },
@@ -2297,6 +2310,7 @@ export async function reconcilePosOfflineCashTransaction({
         settledAt: new Date().toISOString()
       };
       const cashResult = await settleCashOrderTransaction({
+        allowClosedShift: true,
         tx,
         restaurantId,
         user,

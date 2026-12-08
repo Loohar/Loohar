@@ -2,7 +2,7 @@ import { Router } from "express";
 import { approveCorrectionRequest } from "../services/correctionAuthorizationService.js";
 import { z } from "zod";
 import { FEATURE } from "../config/entitlements.js";
-import { authenticateAccessToken, requireAuth, requireRole } from "../middleware/auth.js";
+import { authenticateAccessToken, forbidInSupportSession, requireAuth, requireRole } from "../middleware/auth.js";
 import { assertFeatureForRestaurant, featureGuard } from "../middleware/entitlements.js";
 import { validate } from "../middleware/validate.js";
 import { createMerchantOnboardingLink, createOrderPayment, getMerchantAccount, publicReceiptForOrder, publicStatusForOrder, receiptForOrder, refundOrderPayment, statusForOrder } from "../modules/orderPayments/orderPaymentService.js";
@@ -150,7 +150,7 @@ router.post("/merchant-account/onboarding-link", requireAuth, requireRole("TENAN
   }
 });
 
-router.post("/refund", requireAuth, requireRole("SUPER_ADMIN", "TENANT_OWNER", "RESTAURANT_ADMIN", "RESTAURANT_OWNER", "RESTAURANT_MANAGER"), featureGuard(FEATURE.ORDER_PAYMENTS), validate(refundSchema), async (req, res, next) => {
+router.post("/refund", requireAuth, forbidInSupportSession, requireRole("SUPER_ADMIN", "TENANT_OWNER", "RESTAURANT_ADMIN", "RESTAURANT_OWNER", "RESTAURANT_MANAGER"), featureGuard(FEATURE.ORDER_PAYMENTS), validate(refundSchema), async (req, res, next) => {
   try {
     const refund = await refundOrderPayment({ orderId: req.body.orderId, amountCents: req.body.amountCents, reason: req.body.reason, reasonCode: req.body.reasonCode, approvalIds: req.body.approvalIds || [], user: req.user, idempotencyKey: req.get(CHECKOUT_IDEMPOTENCY_HEADER) });
     res.status(201).json({ refund });
@@ -160,7 +160,7 @@ router.post("/refund", requireAuth, requireRole("SUPER_ADMIN", "TENANT_OWNER", "
 });
 
 // A manager or owner signs off one exact refund request made by another employee.
-router.post("/refund-approvals", requireAuth, requireRole("TENANT_OWNER", "RESTAURANT_ADMIN", "RESTAURANT_OWNER", "RESTAURANT_MANAGER"), featureGuard(FEATURE.ORDER_PAYMENTS), async (req, res, next) => {
+router.post("/refund-approvals", requireAuth, forbidInSupportSession, requireRole("TENANT_OWNER", "RESTAURANT_ADMIN", "RESTAURANT_OWNER", "RESTAURANT_MANAGER"), featureGuard(FEATURE.ORDER_PAYMENTS), async (req, res, next) => {
   try {
     const result = await approveCorrectionRequest({
       restaurantId: req.user.restaurantId, user: req.user, orderId: req.body?.orderId, kind: req.body?.kind,
