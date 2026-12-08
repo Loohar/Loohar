@@ -39,7 +39,3 @@ schemes:
         - LooharUITests
       environmentVariables:
         LOOHAR_APP_BUNDLE_ID: ${LOOHAR_APP_BUNDLE_ID}
-        LOOHAR_EMAIL: ${LOOHAR_EMAIL}
-        LOOHAR_PASSWORD: ${LOOHAR_PASSWORD}
-        LOOHAR_MFA_SECRET: ${LOOHAR_MFA_SECRET}
-        LOOHAR_POS_PIN: ${LOOHAR_POS_PIN}

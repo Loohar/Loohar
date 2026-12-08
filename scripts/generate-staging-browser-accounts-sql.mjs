@@ -1,17 +1,20 @@
 // Generates SQL for the STAGING accounts the browser certification suite needs and does not already have:
-// a Technical Support administrator (the earlier one was disabled by the support-revocation test). Private credentials file: mode 600, outside the repo.
-//   node scripts/generate-staging-browser-accounts-sql.mjs [--hours 8] [--out <dir>]
+// a Technical Support administrator (the earlier one was disabled by the support-revocation test). The file on disk lists addresses and roles only; passwords go to the macOS Keychain.
+//   node scripts/generate-staging-browser-accounts-sql.mjs [--hours 8] [--out <dir>]   (--dry-store skips the Keychain, for tests)
 // Ids start stgauto and e-mails start staging-auto-, so STAGING_SUPER_ADMINS_CLEANUP.sql removes them with the others.
 import bcrypt from "bcrypt";
 import crypto from "node:crypto";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { keychainBackend, memoryBackend, secretName, writeManifest } from "./lib/credential-store.mjs";
 
 const flag = (name, fallback) => { const i = process.argv.indexOf(`--${name}`); return i >= 0 ? process.argv[i + 1] : fallback; };
 const hours = Math.min(Math.max(Number(flag("hours", 8)) || 8, 1), 48);
 const outDir = flag("out", join(homedir(), "Documents/Loohar/Release"));
 const run = crypto.randomBytes(3).toString("hex");
+const store = process.argv.includes("--dry-store") ? memoryBackend() : keychainBackend();
+const manifest = [];
 const accounts = [{ label: "auto-browser-support", role: "TECHNICAL_SUPPORT" }, { label: "auto-browser-auditor", role: "AUDITOR" }];
 let sql = `-- LOOHAR STAGING ONLY: Supabase project ilazzxrscfoccvholchi. Do NOT run on production (project mgqeamdtcqhhcqqnyinb).
 -- Administrators for the browser certification suite (run ${run}): Technical Support and Auditor, each expiring ${hours} hours after this runs.
@@ -28,7 +31,6 @@ begin
   end if;
 end $$;
 `;
-let creds = `Loohar STAGING browser certification administrators, created ${new Date().toISOString()} (run ${run}). STAGING ONLY. Do not paste into chat.\n`;
 for (const a of accounts) {
   const email = `staging-${a.label}-${run}@example.test`;
   const password = `Lh!${crypto.randomBytes(14).toString("base64url")}9z`;
@@ -45,7 +47,8 @@ select 'audbrw' || substr(md5(created.id), 1, 16), 'admin.provisioned.staging', 
        jsonb_build_object('environment','staging','purpose','browser certification','adminRole','${a.role}','expiresInHours', ${hours}), now()
 from created;
 `;
-  creds += `\n${a.label} (${a.role})\n  email: ${email}\n  password: ${password}\n`;
+  store.set(secretName(run, a.label, "password"), password);
+  manifest.push({ label: a.label, email, role: a.role, id });
 }
 sql += `commit;
 select regexp_replace(email, '-[0-9a-f]{6}@', '-xxxx@') as account, "adminRole", status, "accessExpiresAt" from "User" where email like 'staging-auto-browser-%-${run}@example.test' order by email;
@@ -54,7 +57,6 @@ mkdirSync(outDir, { recursive: true });
 writeFileSync(join(outDir, "STAGING_BROWSER_ACCOUNTS.sql"), sql);
 const dir = join(homedir(), ".loohar/staging-accounts");
 mkdirSync(dir, { recursive: true, mode: 0o700 });
-const credFile = join(dir, `staging-browser-${run}.txt`);
-writeFileSync(credFile, creds, { mode: 0o600 });
-chmodSync(credFile, 0o600);
-console.log(`SQL: ${join(outDir, "STAGING_BROWSER_ACCOUNTS.sql")}\nCredentials (private, mode 600): ${credFile}\nRun id: ${run}`);
+const manifestFile = join(dir, `staging-browser-${run}.json`);
+writeManifest(manifestFile, { run, accounts: manifest });
+console.log(`SQL: ${join(outDir, "STAGING_BROWSER_ACCOUNTS.sql")}\nAccount list (no secrets): ${manifestFile}\nPasswords: macOS Keychain\nRun id: ${run}`);

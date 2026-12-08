@@ -1,14 +1,14 @@
 // End-to-end security test of the platform administrator controls against the STAGING API only.
 //
-//   node scripts/staging-admin-e2e.mjs --admins <automation admin file> --tenant-a <owner file> --tenant-b <owner file>
+//   node scripts/staging-admin-e2e.mjs --admins <manifest.json> --tenant-a <manifest.json> --tenant-b <manifest.json>
 //
-// Inputs are private mode-600 files made by generate-staging-admin-sql.mjs and provision-staging-accounts.mjs.
+// Inputs are manifests (no secrets) made by generate-staging-admin-sql.mjs and provision-staging-accounts.mjs.
 // Two-step sign-in is never bypassed: the test enrols each automation administrator through the normal API and
 // stores the new key in the macOS Keychain. Nothing secret is printed.
 // Every check records the HTTP status and error code it observed. A check is only reported as passed when it was run.
-import { readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { keychainBackend, loadAccounts, secretName } from "./lib/credential-store.mjs";
+import { keychainBackend, loadAccounts, loadOwner, loginBody, secretName } from "./lib/credential-store.mjs";
 import { base32Decode, generateTotp, totpStep } from "../apps/api/src/services/mfaService.js";
 
 const STAGING_API = "https://loohar-api-staging.onrender.com";
@@ -43,11 +43,6 @@ const tok = (r) => r.json.accessToken || r.json.token || "";
 const secretKeys = ["passwordHash", "mfaSecret", "mfaPendingSecret", "temporaryPassword", "tokenHash"];
 const leaksSecrets = (text) => secretKeys.some((key) => text.includes(`"${key}"`));
 
-function parseOwner(file) {
-  const text = readFileSync(file, "utf8");
-  const get = (key) => (text.match(new RegExp(`^${key}:\\s+(\\S+)`, "m")) || [])[1];
-  return { email: get("email"), password: get("password"), secret: get("mfa secret"), restaurantId: get("restaurantId") };
-}
 // Administrator passwords and new two-step keys stay in the Keychain; nothing secret is written to disk.
 const store = keychainBackend();
 const { run, accounts: admins } = loadAccounts(adminsFile, store);
@@ -70,8 +65,8 @@ async function freshCode(label) {
   throw new Error("no fresh step");
 }
 
-const tenantA = parseOwner(tenantAFile);
-const tenantB = parseOwner(tenantBFile);
+const tenantA = loadOwner(tenantAFile, store);
+const tenantB = loadOwner(tenantBFile, store);
 const labels = ["owner-a", "owner-b", "support", "auditor", "short"];
 for (const label of labels) if (!admins[label]) { console.error(`Missing ${label} in the admin file.`); process.exit(2); }
 
@@ -219,13 +214,13 @@ check("APPR-12", "approval", "no account was created by the refused attempts", c
 
 // ---------- 4. Support sessions ----------
 const ownerA = await (async () => {
-  const login = await call("POST", "/api/auth/login", { body: { email: tenantA.email, password: tenantA.password } });
-  const verify = await call("POST", "/api/auth/mfa/verify", { body: { mfaToken: login.json.mfaToken, code: generateTotp(base32Decode(tenantA.secret), totpStep()) } });
+  const login = await call("POST", "/api/auth/login", { body: loginBody(tenantA) });
+  const verify = await call("POST", "/api/auth/mfa/verify", { body: { mfaToken: login.json.mfaToken, code: generateTotp(base32Decode(tenantA.secret.reveal()), totpStep()) } });
   return tok(verify);
 })();
 const ownerB = await (async () => {
-  const login = await call("POST", "/api/auth/login", { body: { email: tenantB.email, password: tenantB.password } });
-  const verify = await call("POST", "/api/auth/mfa/verify", { body: { mfaToken: login.json.mfaToken, code: generateTotp(base32Decode(tenantB.secret), totpStep()) } });
+  const login = await call("POST", "/api/auth/login", { body: loginBody(tenantB) });
+  const verify = await call("POST", "/api/auth/mfa/verify", { body: { mfaToken: login.json.mfaToken, code: generateTotp(base32Decode(tenantB.secret.reveal()), totpStep()) } });
   return tok(verify);
 })();
 check("SUP-00", "support", "two staging restaurants are available with signed-in owners", Boolean(ownerA) && Boolean(ownerB), `owners ${Boolean(ownerA)} ${Boolean(ownerB)}`);

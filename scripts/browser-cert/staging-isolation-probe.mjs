@@ -1,11 +1,11 @@
 // Read-only probes of the hosted STAGING site and API: response security headers, search-engine exclusion and deployment identity.
 // Sanitized output only. The Vercel access link is used to pass the protection page and is never printed or stored.
 //   node scripts/browser-cert/staging-isolation-probe.mjs
-import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { chromium } from "playwright";
 import { API, WEB, Recorder, apiCall, arg, openSession } from "./lib.mjs";
-const share = readFileSync(arg("share-file", `${homedir()}/.loohar/staging-accounts/vercel-share-link.txt`), "utf8").trim();
+import { readShareLink } from "../lib/credential-store.mjs";
+const share = readShareLink();
 const rec = new Recorder(arg("out", `${homedir()}/Documents/Loohar/Evidence/super-admin-certification-2026-12-03/browser`));
 const browser = await chromium.launch({ channel: "chrome" });
 const s = await openSession(browser, { share, label: "isolation" });

@@ -1,31 +1,32 @@
 // BR-09b through the real browser on hosted staging, with the genuine 30 minute support session (nothing shortened, no control weakened):
 // a Technical Support administrator opens a support session from the Admin Center, the session works on the tenant's data, and when its
 // own expiry time passes the same browser must lose the tenant access and leave the privileged support context.
-//   node scripts/browser-cert/staging-support-expiry-browser.mjs --browser <staging-browser-RUN.txt> --tenant <staging-e2e owner file>
+//   node scripts/browser-cert/staging-support-expiry-browser.mjs --browser <staging-browser-RUN.json> --tenant <owner manifest.json>
 // Uses its own tenant so it cannot disturb other scenarios. Sanitized evidence only. Staging only.
-import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { chromium } from "playwright";
-import { WEB, Recorder, apiCall, arg, bodyText, codeNow, freshCode, openSession, readBlocks, readKeys, readOwner, saveKeys, shot, signInThroughUi, sleep } from "./lib.mjs";
-const share = readFileSync(arg("share-file", `${homedir()}/.loohar/staging-accounts/vercel-share-link.txt`), "utf8").trim();
+import { WEB, Recorder, apiCall, arg, bodyText, codeNow, freshCode, openSession, shot, signInThroughUi, sleep } from "./lib.mjs";
+import { loadOwner, loginBody, openAccounts, readShareLink } from "../lib/credential-store.mjs";
+const share = readShareLink();
 const browserFile = arg("browser"), tenantFile = arg("tenant"), adminsFile = arg("admins");
 if ((!browserFile && !adminsFile) || !tenantFile) { console.error("usage: (--browser F | --admins F) --tenant F"); process.exit(2); }
 // --admins uses the Technical Support account from the owners file (so it can run beside the main browser suite, which uses the browser support account).
 const rec = new Recorder(arg("out", `${homedir()}/Documents/Loohar/Evidence/super-admin-certification-2026-12-03/browser`));
-const sourceFile = adminsFile || browserFile; const keyFile = sourceFile.replace(".txt", "-mfa.txt"); const keys = readKeys(keyFile);
-const acct = readBlocks(sourceFile, "auto-")[adminsFile ? "auto-support" : "auto-browser-support"]; const tenant = readOwner(tenantFile);
+const set = openAccounts(adminsFile || browserFile);
+const acct = set.accounts[adminsFile ? "support" : "browser-support"]; const tenant = loadOwner(tenantFile);
+let key = set.mfa(acct);
 const browser = await chromium.launch({ channel: "chrome" });
 const ID = "BR-09b", NAME = "support session expires on its own in the browser at its real 30 minute limit (tenant access refused, privileged context left)";
 try {
-  if (!keys.support) {   // enrol through the normal API (never bypassed); keys are re-read just before saving so other runs' keys are kept
-    const login = await apiCall("POST", "/api/auth/login", { body: acct }); const limited = login.json.accessToken || login.json.token;
+  if (!key) {   // enrol through the normal API (never bypassed)
+    const login = await apiCall("POST", "/api/auth/login", { body: loginBody(acct) }); const limited = login.json.accessToken || login.json.token;
     const st = await apiCall("POST", "/api/auth/mfa/enroll/start", { token: limited, body: {} }); const sec = st.json.enrollment?.secret;
-    const done = await apiCall("POST", "/api/auth/mfa/enroll/confirm", { token: limited, body: { code: codeNow(sec), currentPassword: acct.password } });
+    const done = await apiCall("POST", "/api/auth/mfa/enroll/confirm", { token: limited, body: { code: codeNow(sec), currentPassword: acct.password.reveal() } });
     if (done.status !== 200) throw new Error(`enrolment ${done.status}`);
-    const latest = readKeys(keyFile); latest.support = sec; saveKeys(keyFile, latest); keys.support = sec; await sleep(31000);
+    set.saveMfa(acct, sec); key = sec; await sleep(31000);
   }
   const s = await openSession(browser, { share, label: "support-expiry" });
-  await signInThroughUi(s, { ...acct, label: "support", secret: keys.support });
+  await signInThroughUi(s, { ...acct, label: "support", secret: key });
   const adminToken = s.token;
   const tenants = (await apiCall("GET", "/api/admin/tenants", { token: adminToken })).json; const list = Array.isArray(tenants) ? tenants : tenants.businesses || tenants.restaurants || tenants.tenants || [];
   const found = list.find((x) => x.id === tenant.restaurantId); const name = found?.businessName || found?.name; if (!name) throw new Error("test tenant not visible to support");

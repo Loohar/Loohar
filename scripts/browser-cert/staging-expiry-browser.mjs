@@ -1,11 +1,11 @@
 // BR-18c through the real browser on hosted staging: a short-lived administrator is signed in on screen, the access token passes its 15 minute life
 // (the screen must keep working through a silent refresh), then the account expires (the same open screen must lose access).
-//   node scripts/browser-cert/staging-expiry-browser.mjs --expiry-file <exp-ui credentials> --expiry-at <accessExpiresAt UTC from the database>
-import { readFileSync } from "node:fs";
+//   node scripts/browser-cert/staging-expiry-browser.mjs --expiry-file <staging-expiry-RUN.json> --expiry-at <accessExpiresAt UTC from the database>
 import { homedir } from "node:os";
 import { chromium } from "playwright";
-import { WEB, Recorder, apiCall, arg, bodyText, codeNow, openSession, readBlocks, signInThroughUi, sleep } from "./lib.mjs";
-const share = readFileSync(arg("share-file", `${homedir()}/.loohar/staging-accounts/vercel-share-link.txt`), "utf8").trim();
+import { WEB, Recorder, apiCall, arg, bodyText, codeNow, openSession, signInThroughUi, sleep } from "./lib.mjs";
+import { loginBody, openAccounts, readShareLink } from "../lib/credential-store.mjs";
+const share = readShareLink();
 const expiryFile = arg("expiry-file"), expiryAt = arg("expiry-at");
 if (!expiryFile || !expiryAt) { console.error("usage: --expiry-file F --expiry-at ISO"); process.exit(2); }
 const rec = new Recorder(arg("out", `${homedir()}/Documents/Loohar/Evidence/super-admin-certification-2026-12-03/browser`));
@@ -14,8 +14,8 @@ const open = async (label) => openSession(browser, { share, label });
 const guarded = async (id, name, fn) => { try { await fn(); } catch (e) { rec.fail(id, name, `exception: ${String(e.message).split("\n")[0].slice(0, 160)}`); } };
 await guarded("BR-18c", "access-token expiry (15 minutes) and administrator account expiry observed in the browser", async () => {
 
-  const acct = readBlocks(expiryFile, "exp-")["exp-ui"]; if (!acct) throw new Error("exp-ui account missing");
-  const secret = await (async () => { const login = await apiCall("POST", "/api/auth/login", { body: acct }); const limited = login.json.accessToken || login.json.token; const st = await apiCall("POST", "/api/auth/mfa/enroll/start", { token: limited, body: {} }); const sec = st.json.enrollment?.secret; const done = await apiCall("POST", "/api/auth/mfa/enroll/confirm", { token: limited, body: { code: codeNow(sec), currentPassword: acct.password } }); if (done.status !== 200) throw new Error(`enrolment ${done.status}`); await sleep(31000); return sec; })();
+  const acct = openAccounts(expiryFile).accounts["exp-ui"]; if (!acct) throw new Error("exp-ui account missing");
+  const secret = await (async () => { const login = await apiCall("POST", "/api/auth/login", { body: loginBody(acct) }); const limited = login.json.accessToken || login.json.token; const st = await apiCall("POST", "/api/auth/mfa/enroll/start", { token: limited, body: {} }); const sec = st.json.enrollment?.secret; const done = await apiCall("POST", "/api/auth/mfa/enroll/confirm", { token: limited, body: { code: codeNow(sec), currentPassword: acct.password.reveal() } }); if (done.status !== 200) throw new Error(`enrolment ${done.status}`); await sleep(31000); return sec; })();
   const s = await open("expiry"); const r = await signInThroughUi(s, { ...acct, label: "exp-ui", secret });
   const signedAtMs = Date.now(); const firstToken = s.token; const expiresMs = new Date(expiryAt.endsWith("Z") ? expiryAt : `${expiryAt}Z`).getTime();
   const showsAdmin = async () => /Loohar Admin Center|FOOD BUSINESSES/.test(await bodyText(s.page));
@@ -32,7 +32,7 @@ await guarded("BR-18c", "access-token expiry (15 minutes) and administrator acco
   await s.page.goto(`${WEB}/admin`, { waitUntil: "domcontentloaded" }).catch(() => {}); await s.page.waitForTimeout(4000);
   const afterApi = (await apiCall("GET", "/api/admin/me/permissions", { token: s.token || liveToken })).status;
   const afterUi = await showsAdmin();
-  const relogin = await apiCall("POST", "/api/auth/login", { body: acct });
+  const relogin = await apiCall("POST", "/api/auth/login", { body: loginBody(acct) });
   rec.check("BR-18c", "access-token expiry (15 minutes) and administrator account expiry observed in the browser", start && oldTokenStatus === 401 && stillWorks && rotated && liveStatus === 200 && [401, 403].includes(afterApi) && !afterUi && relogin.status === 403, `signed in ${start}; after 16.5 min the original access token is refused (${oldTokenStatus}) yet the screen still works through a silent refresh (${stillWorks}, new token ${rotated}, valid ${liveStatus}); after account expiry the API refuses (${afterApi}), the screen no longer shows admin data (${!afterUi}) and sign-in is refused (${relogin.status})`);
 
 });

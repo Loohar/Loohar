@@ -37,6 +37,9 @@ const steps = [];
 let accessToken = "";
 let posSessionToken = "";
 
+// Failure messages quote server responses, which can carry tokens or the two-step key.
+const redacted = (payload) => String(JSON.stringify(payload, (key, value) => (/token|secret|password|pin$|recovery|otpauth|uri$/i.test(key) ? "[redacted]" : value)));
+
 function record(name, detail) {
   steps.push({ name, detail });
   console.log(`PASS  ${name}${detail ? ` — ${detail}` : ""}`);
@@ -99,7 +102,7 @@ async function main() {
     token: "",
     body: signupBody
   });
-  assert.equal(signup.status, 201, `signup failed: ${JSON.stringify(signup.payload).slice(0, 300)}`);
+  assert.equal(signup.status, 201, `signup failed: ${redacted(signup.payload).slice(0, 300)}`);
   const registrationId = signup.payload.registration.id;
   record("Public signup accepted", `registration ${registrationId}`);
 
@@ -107,21 +110,21 @@ async function main() {
     method: "POST", token: "",
     body: { registrationId, planCode: "STARTER", billingInterval: "MONTHLY" }
   });
-  assert.equal(provisioned.status, 201, `provisioning failed: ${JSON.stringify(provisioned.payload).slice(0, 300)}`);
+  assert.equal(provisioned.status, 201, `provisioning failed: ${redacted(provisioned.payload).slice(0, 300)}`);
   assert.equal(provisioned.payload.registration.status, "TENANT_CREATED");
   record("Starter tenant provisioned", `slug ${slug}, ${provisioned.payload.registration.subscriptionStatus}`);
 
   // 2. The owner signs in. A privileged role must enrol in MFA before privileged screens open.
   const firstLogin = await call("/api/auth/login", { method: "POST", token: "", body: { email, password } });
-  assert.equal(firstLogin.status, 200, `login failed: ${JSON.stringify(firstLogin.payload).slice(0, 300)}`);
+  assert.equal(firstLogin.status, 200, `login failed: ${redacted(firstLogin.payload).slice(0, 300)}`);
   accessToken = firstLogin.payload.accessToken || firstLogin.payload.token || "";
-  assert.ok(accessToken, `no access token for account setup: ${JSON.stringify(firstLogin.payload).slice(0, 300)}`);
+  assert.ok(accessToken, `no access token for account setup: ${redacted(firstLogin.payload).slice(0, 300)}`);
   const restaurantId = firstLogin.payload.user?.restaurantId;
   assert.ok(restaurantId, "the owner is bound to the new restaurant");
   record("Owner signed in for account setup", `restaurant ${restaurantId}`);
 
   const enrolStart = await call("/api/auth/mfa/enroll/start", { method: "POST", body: {} });
-  assert.equal(enrolStart.status, 200, `MFA enrolment start failed: ${JSON.stringify(enrolStart.payload).slice(0, 300)}`);
+  assert.equal(enrolStart.status, 200, `MFA enrolment start failed: ${redacted(enrolStart.payload).slice(0, 300)}`);
   const secret = enrolStart.payload.enrollment?.secret;
   assert.ok(secret, "enrolment returns a secret for the authenticator app");
 
@@ -133,30 +136,30 @@ async function main() {
 
   const enrolStepUsed = totpStep();
   const enrolled = await call("/api/auth/mfa/enroll/confirm", { method: "POST", body: { code: totpFor(secret), currentPassword: password } });
-  assert.equal(enrolled.status, 200, `MFA enrolment failed: ${JSON.stringify(enrolled.payload).slice(0, 300)}`);
+  assert.equal(enrolled.status, 200, `MFA enrolment failed: ${redacted(enrolled.payload).slice(0, 300)}`);
   record("MFA enrolled", `${(enrolled.payload.recoveryCodes || []).length} recovery codes issued`);
 
   // 3. Signing in now requires the authenticator.
   const challenge = await call("/api/auth/login", { method: "POST", token: "", body: { email, password } });
   assert.equal(challenge.status, 200);
   const challengeToken = challenge.payload.mfaToken;
-  assert.ok(challengeToken, `password alone must be challenged: ${JSON.stringify(challenge.payload).slice(0, 200)}`);
+  assert.ok(challengeToken, `password alone must be challenged: ${redacted(challenge.payload).slice(0, 200)}`);
   assert.ok(!challenge.payload.accessToken, "no access token is issued before the second factor");
 
   const badSecond = await call("/api/auth/mfa/verify", { method: "POST", token: "", body: { mfaToken: challengeToken, code: "000000" } });
   assert.notEqual(badSecond.status, 200, "a wrong code at sign-in must be refused");
 
   const verified = await call("/api/auth/mfa/verify", { method: "POST", token: "", body: { mfaToken: challengeToken, code: await freshTotpFor(secret, enrolStepUsed) } });
-  assert.equal(verified.status, 200, `MFA sign-in failed: ${JSON.stringify(verified.payload).slice(0, 300)}`);
+  assert.equal(verified.status, 200, `MFA sign-in failed: ${redacted(verified.payload).slice(0, 300)}`);
   accessToken = verified.payload.accessToken || verified.payload.token;
   assert.ok(accessToken);
   record("MFA sign-in challenged, wrong code refused, correct code accepted");
 
   // 4. Tax must be configured from the restaurant's own address before it can sell.
   const profiles = await call(`/api/restaurants/${restaurantId}/tax-profiles`);
-  assert.equal(profiles.status, 200, `tax workspace unavailable: ${JSON.stringify(profiles.payload).slice(0, 300)}`);
+  assert.equal(profiles.status, 200, `tax workspace unavailable: ${redacted(profiles.payload).slice(0, 300)}`);
   const locationId = profiles.payload.locations?.[0]?.locationId || profiles.payload.locations?.[0]?.id;
-  assert.ok(locationId, `no location in the tax workspace: ${JSON.stringify(profiles.payload).slice(0, 300)}`);
+  assert.ok(locationId, `no location in the tax workspace: ${redacted(profiles.payload).slice(0, 300)}`);
 
   // Without a category the profile stays CATEGORY_RULE_REQUIRED and cannot be activated: Loohar never
   // guesses a restaurant's Colorado product/service category. This is a value for the throwaway
@@ -185,7 +188,7 @@ async function main() {
   if (![200, 201].includes(resolved.status)) {
     console.log(`      provider attempts: ${providerAttempts.join(", ")}`);
   }
-  assert.ok([200, 201].includes(resolved.status), `tax resolution failed: ${JSON.stringify(resolved.payload).slice(0, 400)}`);
+  assert.ok([200, 201].includes(resolved.status), `tax resolution failed: ${redacted(resolved.payload).slice(0, 400)}`);
   const profile = resolved.payload.profile || resolved.payload.taxProfile;
   assert.equal(profile.provider, "COLORADO_TTR", "the rate comes from the state provider, never a hardcoded default");
   assert.equal(profile.verificationStatus, "VERIFIED");
@@ -198,7 +201,7 @@ async function main() {
     method: "POST",
     body: { profileId: profile.id, configurationVersion: profile.configurationVersion, confirmed: true }
   });
-  assert.equal(activated.status, 200, `tax activation failed: ${JSON.stringify(activated.payload).slice(0, 400)}`);
+  assert.equal(activated.status, 200, `tax activation failed: ${redacted(activated.payload).slice(0, 400)}`);
   assert.equal(activated.payload.profile.enabled, true, "the profile is active after acknowledgement");
   record("Tax profile acknowledged and active", `${(activated.payload.profile.taxRateBps / 100).toFixed(2)}%`);
 
@@ -206,13 +209,13 @@ async function main() {
 
   // 5. A menu to sell from.
   const category = await call(`/api/restaurants/${restaurantId}/menu/categories`, { method: "POST", body: { name: "Mains" } });
-  assert.ok([200, 201].includes(category.status), `menu category failed: ${JSON.stringify(category.payload).slice(0, 300)}`);
+  assert.ok([200, 201].includes(category.status), `menu category failed: ${redacted(category.payload).slice(0, 300)}`);
   const categoryId = (category.payload.category || category.payload).id;
   const item = await call(`/api/restaurants/${restaurantId}/menu/items`, {
     method: "POST",
     body: { categoryId, name: "Certification burger", priceCents: 1450, available: true }
   });
-  assert.ok([200, 201].includes(item.status), `menu item failed: ${JSON.stringify(item.payload).slice(0, 300)}`);
+  assert.ok([200, 201].includes(item.status), `menu item failed: ${redacted(item.payload).slice(0, 300)}`);
   const menuItemId = (item.payload.item || item.payload.menuItem || item.payload).id;
   record("Menu created", `one category, one item at 1450 cents`);
 
@@ -223,7 +226,7 @@ async function main() {
     headers: { "x-loohar-device-fingerprint": fingerprint },
     body: { name: "Front counter", deviceType: "MAIN_TERMINAL", locationId }
   });
-  assert.equal(device.status, 201, `device registration failed: ${JSON.stringify(device.payload).slice(0, 300)}`);
+  assert.equal(device.status, 201, `device registration failed: ${redacted(device.payload).slice(0, 300)}`);
   const registered = device.payload.device;
   assert.ok(registered.cashDrawerId, "a main terminal is given its own cash drawer");
   record("Main terminal registered with its own drawer", `device ${registered.id}`);
@@ -236,7 +239,7 @@ async function main() {
   // 7. Cashier PIN, then unlock the register.
   const pin = String(crypto.randomInt(1000, 9999));
   const pinSet = await call(`/api/restaurants/${restaurantId}/pos/pin`, { method: "PATCH", body: { pin } });
-  assert.ok([200, 201].includes(pinSet.status), `PIN setup failed: ${JSON.stringify(pinSet.payload).slice(0, 300)}`);
+  assert.ok([200, 201].includes(pinSet.status), `PIN setup failed: ${redacted(pinSet.payload).slice(0, 300)}`);
 
   const wrongPin = await call(`/api/restaurants/${restaurantId}/pos/unlock`, {
     method: "POST",
@@ -250,9 +253,9 @@ async function main() {
     headers: { "x-loohar-device-fingerprint": fingerprint, "x-loohar-device-id": registered.id },
     body: { pin, deviceId: registered.id }
   });
-  assert.equal(unlocked.status, 200, `unlock failed: ${JSON.stringify(unlocked.payload).slice(0, 300)}`);
+  assert.equal(unlocked.status, 200, `unlock failed: ${redacted(unlocked.payload).slice(0, 300)}`);
   posSessionToken = unlocked.payload.posSessionToken || unlocked.payload.session?.token;
-  assert.ok(posSessionToken, `no POS session token: ${JSON.stringify(unlocked.payload).slice(0, 300)}`);
+  assert.ok(posSessionToken, `no POS session token: ${redacted(unlocked.payload).slice(0, 300)}`);
   record("Cashier PIN set, wrong PIN refused, register unlocked");
 
   // 8. Open a shift with a float.
@@ -262,7 +265,7 @@ async function main() {
     headers: { "x-loohar-device-id": registered.id },
     body: { cashDrawerId: registered.cashDrawerId, openingCashCents: 10000, deviceId: registered.id }
   });
-  assert.ok([200, 201].includes(shift.status), `clock-in failed: ${JSON.stringify(shift.payload).slice(0, 300)}`);
+  assert.ok([200, 201].includes(shift.status), `clock-in failed: ${redacted(shift.payload).slice(0, 300)}`);
   const shiftId = shift.payload.shift?.id;
   assert.ok(shiftId, "the shift has an id");
   record("Shift opened with a float", "10000 cents requested");
@@ -274,7 +277,7 @@ async function main() {
     headers: { "x-loohar-device-id": registered.id },
     body: { lineItems: [{ menuItemId, quantity: 2 }], orderType: "WALK_IN", tipCents: 300 }
   });
-  assert.equal(quote.status, 201, `quote failed: ${JSON.stringify(quote.payload).slice(0, 400)}`);
+  assert.equal(quote.status, 201, `quote failed: ${redacted(quote.payload).slice(0, 400)}`);
   const priced = quote.payload.quote;
   const expectedSubtotal = 2900;
   assert.equal(priced.subtotalCents, expectedSubtotal, "the server prices from its own menu");
@@ -288,7 +291,7 @@ async function main() {
     headers: { "x-loohar-device-id": registered.id },
     body: { quoteId: priced.id, customer: { name: "Certification Guest" }, notes: "pilot certification" }
   });
-  assert.equal(order.status, 201, `order failed: ${JSON.stringify(order.payload).slice(0, 400)}`);
+  assert.equal(order.status, 201, `order failed: ${redacted(order.payload).slice(0, 400)}`);
   const placedOrder = order.payload.order || order.payload;
   record("Order sent to the kitchen", `order ${placedOrder.orderNumber || placedOrder.id}`);
 
@@ -299,9 +302,9 @@ async function main() {
     headers: { "x-loohar-device-id": registered.id },
     body: { orderId: placedOrder.id, quoteId: priced.id, amountCents: tendered, tipCents: 300 }
   });
-  assert.ok([200, 201].includes(cash.status), `cash payment failed: ${JSON.stringify(cash.payload).slice(0, 400)}`);
+  assert.ok([200, 201].includes(cash.status), `cash payment failed: ${redacted(cash.payload).slice(0, 400)}`);
   const settlement = cash.payload.payment || cash.payload;
-  assert.equal(settlement.status, "PAID", `the sale must settle: ${JSON.stringify(cash.payload).slice(0, 300)}`);
+  assert.equal(settlement.status, "PAID", `the sale must settle: ${redacted(cash.payload).slice(0, 300)}`);
   assert.equal(settlement.amountCents, priced.totalCents, `the payment records the server total, not the tendered amount: expected ${priced.totalCents}, got ${settlement.amountCents}`);
   const change = settlement.changeCents ?? cash.payload.changeCents ?? cash.payload.orderPayment?.changeCents ?? null;
   record("Cash taken and settled at the server total", `tendered ${tendered}, recorded ${settlement.amountCents}${change === null ? "" : `, change ${change}`}`);
@@ -310,12 +313,12 @@ async function main() {
   const kitchen = await call(`/api/kitchen/orders?restaurantId=${restaurantId}`);
   const kitchenOrders = kitchen.payload.orders || kitchen.payload || [];
   const ticket = Array.isArray(kitchenOrders) ? kitchenOrders.find((entry) => entry.id === placedOrder.id) : null;
-  assert.ok(ticket, `the paid order must reach the kitchen: ${JSON.stringify(kitchen.payload).slice(0, 300)}`);
+  assert.ok(ticket, `the paid order must reach the kitchen: ${redacted(kitchen.payload).slice(0, 300)}`);
   record("Kitchen has the ticket", `status ${ticket.status}`);
 
   // 11. The day's reconciliation must agree with the sale.
   const daily = await call(`/api/restaurants/${restaurantId}/reporting/daily`);
-  assert.equal(daily.status, 200, `daily reconciliation failed: ${JSON.stringify(daily.payload).slice(0, 300)}`);
+  assert.equal(daily.status, 200, `daily reconciliation failed: ${redacted(daily.payload).slice(0, 300)}`);
   const summary = daily.payload.summary || daily.payload;
   const collected = summary.payments?.collectedCents;
   assert.equal(collected, priced.totalCents, `the day must report exactly what was collected: expected ${priced.totalCents}, got ${collected}`);
@@ -327,7 +330,7 @@ async function main() {
   const till = (path, body, headers = {}) => call(`${posPath}${path}`, { method: "POST", posToken: posSessionToken, headers: { "x-loohar-device-id": registered.id, ...headers }, body });
   const priceOne = async () => {
     const response = await till("/quotes", { lineItems: [{ menuItemId, quantity: 1 }], orderType: "WALK_IN" });
-    assert.equal(response.status, 201, `quote failed: ${JSON.stringify(response.payload).slice(0, 300)}`);
+    assert.equal(response.status, 201, `quote failed: ${redacted(response.payload).slice(0, 300)}`);
     return response.payload.quote;
   };
   const reply = (response) => `${response.status} ${response.payload.code || ""}`.trim();
@@ -391,7 +394,7 @@ async function main() {
     const attempt = await call(path, { token: outsider });
     reaches.push(attempt.status);
     assert.ok([401, 403, 404].includes(attempt.status), `another restaurant reached ${path}: ${attempt.status}`);
-    assert.ok(!JSON.stringify(attempt.payload).includes(placedOrder.id), `${path} leaked the order`);
+    assert.ok(!redacted(attempt.payload).includes(placedOrder.id), `${path} leaked the order`);
   }
   record("Another restaurant is refused this restaurant's data", reaches.join(" "));
 
@@ -410,7 +413,7 @@ async function main() {
   const uncounted = await till(`/shifts/${shiftId}/clock-out`, {});
   assert.equal(uncounted.status, 400, `closing without a count must be refused: ${reply(uncounted)}`);
   const closed = await till(`/shifts/${shiftId}/clock-out`, { closingCashCents: expectedDrawer - 500 });
-  assert.equal(closed.status, 200, `close failed: ${JSON.stringify(closed.payload).slice(0, 300)}`);
+  assert.equal(closed.status, 200, `close failed: ${redacted(closed.payload).slice(0, 300)}`);
   assert.deepEqual([closed.payload.shift.expectedCashCents, closed.payload.shift.discrepancyCents], [expectedDrawer, -500]);
   record("Drawer close needs a count and shows the true shortage", `expected ${expectedDrawer}, counted ${expectedDrawer - 500}, difference -500`);
 

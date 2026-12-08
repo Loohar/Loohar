@@ -1,20 +1,22 @@
 // Two-person approval certification against the STAGING API only: self-approval, unauthorized approvers, a second authorized administrator,
 // concurrent decisions (exactly one wins) and the audit trail. Nothing is bypassed and no approved change is applied.
-//   node scripts/staging-approvals-concurrency-e2e.mjs --admins <staging-auto-admins-RUN.txt>
-// Needs owner-a, owner-b, support and auditor already enrolled (keys in <file>-mfa.txt, made by the other staging suites). Nothing secret is printed.
-import { homedir } from "node:os";
-import { apiCall, arg, freshCode, readBlocks, readKeys } from "./browser-cert/lib.mjs";
+//   node scripts/staging-approvals-concurrency-e2e.mjs --admins <staging-auto-admins-RUN.json> [--browser <staging-browser-RUN.json>]
+// Needs owner-a, owner-b, support and auditor already enrolled (two-step keys in the Keychain, saved by the other staging suites). Nothing secret is printed.
+import { apiCall, arg, freshCode } from "./browser-cert/lib.mjs";
+import { loginBody, openAccounts } from "./lib/credential-store.mjs";
 const adminsFile = arg("admins"), browserFile = arg("browser"); if (!adminsFile) { console.error("usage: --admins F"); process.exit(2); }
-const accts = readBlocks(adminsFile, "auto-"); const keys = readKeys(adminsFile.replace(".txt", "-mfa.txt"));
+const admins = openAccounts(adminsFile), accts = admins.accounts;
 const results = []; const check = (id, name, ok, detail) => { results.push({ id, ok }); console.log(`${ok ? "PASS" : "FAIL"} ${id} ${name} (${detail})`); };
 // --browser uses the Technical Support account of the browser suite, so this test never signs in the account another test is holding.
-const supportAcct = browserFile ? readBlocks(browserFile, "auto-")["auto-browser-support"] : accts["auto-support"];
-if (browserFile) keys.support = readKeys(browserFile.replace(".txt", "-mfa.txt")).support;
-const who = { "owner-a": accts["auto-owner-a"], "owner-b": accts["auto-owner-b"], support: supportAcct, auditor: accts["auto-auditor"] };
+const browserSet = browserFile ? openAccounts(browserFile) : null;
+const supportSet = browserSet || admins;
+const supportAcct = browserSet ? browserSet.accounts["browser-support"] : accts.support;
+const who = { "owner-a": accts["owner-a"], "owner-b": accts["owner-b"], support: supportAcct, auditor: accts.auditor };
+const keys = { "owner-a": admins.mfa(who["owner-a"]), "owner-b": admins.mfa(who["owner-b"]), support: supportSet.mfa(supportAcct), auditor: admins.mfa(who.auditor) };
 const tok = {};
 for (const [label, a] of Object.entries(who)) {
   if (!a || !keys[label]) { console.error(`missing account or key: ${label}`); process.exit(2); }
-  const login = await apiCall("POST", "/api/auth/login", { body: { email: a.email, password: a.password } });
+  const login = await apiCall("POST", "/api/auth/login", { body: loginBody(a) });
   const v = await apiCall("POST", "/api/auth/mfa/verify", { body: { mfaToken: login.json.mfaToken, code: await freshCode(label, keys[label]) } });
   tok[label] = v.json.accessToken; if (!tok[label]) { console.error(`sign-in failed for ${label}: ${v.status}`); process.exit(2); }
 }

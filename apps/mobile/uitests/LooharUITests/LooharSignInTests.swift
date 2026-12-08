@@ -8,6 +8,7 @@ import XCTest
 /// The tenant is supplied by the environment, never hard-coded, and is always a throwaway STAGING
 /// tenant:
 ///   LOOHAR_EMAIL, LOOHAR_PASSWORD, LOOHAR_MFA_SECRET (base32), LOOHAR_POS_PIN
+/// The harness does not currently set them (they would be written to the generated scheme), so this test skips.
 ///
 /// The authenticator code is computed here rather than passed in, because a TOTP code lives 30
 /// seconds and typing through a web view can easily take longer than that. Passing a pre-generated

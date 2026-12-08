@@ -1,10 +1,11 @@
 // Shared helpers for the Loohar staging browser certification suite. STAGING ONLY.
-// Secrets (passwords, two-step keys, tokens, the Vercel access link) are read from private files outside the repository,
-// held in memory, and never printed, written to evidence, or typed where a screenshot is taken.
+// Secrets (passwords, two-step keys, the Vercel access link) are read from the macOS Keychain, tokens are held in memory,
+// and secrets are never printed, written to evidence, or typed where a screenshot is taken.
 import { chromium } from "playwright";
-import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { base32Decode, generateTotp, totpStep } from "../../apps/api/src/services/mfaService.js";
+import { reveal } from "../lib/credential-store.mjs";
 
 export const WEB = "https://staging.loohar.com";
 export const API = "https://loohar-api-staging.onrender.com";
@@ -12,39 +13,19 @@ export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const arg = (n, d = "") => { const i = process.argv.indexOf(`--${n}`); return i >= 0 ? process.argv[i + 1] : d; };
 export const flag = (n) => process.argv.includes(`--${n}`);
 
-export function readBlocks(file, prefix) {
-  const out = {};
-  for (const block of readFileSync(file, "utf8").split(/\n(?=[a-z]+-)/)) {
-    const label = (block.match(new RegExp(`^(${prefix}[a-z0-9-]*)`)) || [])[1];
-    const email = (block.match(/email:\s*(\S+)/) || [])[1];
-    const password = (block.match(/password:\s*(\S+)/) || [])[1];
-    if (label && email && password) out[label] = { email, password };
-  }
-  return out;
-}
-export function readOwner(file) {
-  const t = readFileSync(file, "utf8");
-  const get = (k) => (t.match(new RegExp(`^${k}:\\s+(\\S+)`, "m")) || [])[1];
-  return { email: get("email"), password: get("password"), secret: get("mfa secret"), restaurantId: get("restaurantId"), slug: get("restaurant") };
-}
-export function readKeys(file) {
-  return existsSync(file) ? Object.fromEntries(readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => l.split(/\s+/))) : {};
-}
-export function saveKeys(file, keys) {
-  writeFileSync(file, Object.entries(keys).map(([k, v]) => `${k} ${v}`).join("\n") + "\n", { mode: 0o600 });
-  chmodSync(file, 0o600);
-}
-
 const usedStep = new Map();
 export async function freshCode(label, secret) {
   for (let i = 0; i < 75; i += 1) {
     const s = totpStep();
-    if (usedStep.get(label) !== s) { usedStep.set(label, s); return generateTotp(base32Decode(secret), s); }
+    if (usedStep.get(label) !== s) { usedStep.set(label, s); return generateTotp(base32Decode(reveal(secret)), s); }
     await sleep(1000);
   }
   throw new Error("no fresh two-step window");
 }
-export const codeNow = (secret) => generateTotp(base32Decode(secret), totpStep());
+export const codeNow = (secret) => generateTotp(base32Decode(reveal(secret)), totpStep());
+
+// Playwright errors quote the value being typed and the address being opened, so both are replaced.
+const quietly = async (action, message) => { try { return await action(); } catch { throw new Error(message); } };
 
 export async function apiCall(method, path, { token, body } = {}) {
   const r = await fetch(API + path, { method, headers: { ...(body ? { "content-type": "application/json" } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
@@ -95,16 +76,18 @@ export async function openSession(browser, { share, viewport = VIEWPORTS.desktop
     if (d.type() === "prompt") await d.accept(/ticket/i.test(d.message()) ? "" : "Browser certification support access on staging test data");
     else await d.accept();
   });
-  await page.goto(share, { waitUntil: "domcontentloaded" });   // sets the Vercel access cookie; the link itself is never stored or printed
+  await quietly(() => page.goto(reveal(share), { waitUntil: "domcontentloaded" }), "could not open the staging access link");   // sets the Vercel access cookie; the link itself is never stored or printed
   return session;
 }
+
+export const fillSecret = (locator, value) => quietly(() => locator.fill(reveal(value)), "could not fill the password field");
 
 // Signs in through the real login screen. Returns what the screen showed next, never any secret.
 export async function signInThroughUi(session, { email, password, secret, label }) {
   const { page } = session;
   await page.goto(`${WEB}/login`, { waitUntil: "domcontentloaded" });
   await page.locator("input[name=email]").fill(email);
-  await page.locator("input[name=password]").fill(password);
+  await fillSecret(page.locator("input[name=password]"), password);
   await page.getByRole("button", { name: /^login$/i }).click();
   const code = page.locator("input[name=one-time-code]");
   try { await code.waitFor({ timeout: 15000 }); } catch { return { stage: "no-mfa-screen", url: new URL(page.url()).pathname }; }

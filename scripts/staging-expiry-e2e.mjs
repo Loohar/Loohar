@@ -2,22 +2,21 @@
 //  * a token issued before a temporary account expires stops working once it expires (with the specific code),
 //  * the refresh token and sign-in are refused after expiry,
 //  * a sensitive action needs a fresh two-step confirmation once the 10 minute window has passed.
-//   node scripts/staging-expiry-e2e.mjs --admins <automation admin file> --tenant-b <owner file>
+//   node scripts/staging-expiry-e2e.mjs --admins <manifest.json> --tenant-b <manifest.json> --expiry <ISO>
 // Uses the two-step keys saved by staging-admin-e2e.mjs. Nothing secret is printed. Staging API only.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { base32Decode, generateTotp, totpStep } from "../apps/api/src/services/mfaService.js";
+import { loadOwner, loginBody, openAccounts } from "./lib/credential-store.mjs";
 
 const API = "https://loohar-api-staging.onrender.com";
 const arg = (n) => { const i = process.argv.indexOf(`--${n}`); return i >= 0 ? process.argv[i + 1] : ""; };
 const adminsFile = arg("admins");
 const tenantBFile = arg("tenant-b");
-const keysFile = join(dirname(adminsFile), `${adminsFile.split("/").pop().replace(".txt", "")}-mfa.txt`);
-const keys = Object.fromEntries(readFileSync(keysFile, "utf8").split("\n").filter(Boolean).map((l) => l.split(/\s+/)));
-const text = readFileSync(adminsFile, "utf8");
-const cred = (label) => ({ email: (text.match(new RegExp(`auto-${label} [^\\n]*\\n\\s+email:\\s*(\\S+)`)) || [])[1], password: (text.match(new RegExp(`auto-${label} [^\\n]*\\n\\s+email:\\s*\\S+\\n\\s+password:\\s*(\\S+)`)) || [])[1] });
-const tb = readFileSync(tenantBFile, "utf8");
-const restaurantB = (tb.match(/^restaurantId:\s+(\S+)/m) || [])[1];
+const admins = openAccounts(adminsFile);
+const keys = Object.fromEntries(Object.entries(admins.accounts).map(([label, account]) => [label, admins.mfa(account)]));
+const cred = (label) => loginBody(admins.accounts[label]);
+const restaurantB = loadOwner(tenantBFile).restaurantId;
 const results = [];
 const check = (id, name, ok, evidence) => { results.push({ id, name, ok, evidence }); console.log(`${ok ? "PASS" : "FAIL"} ${id} ${name}${ok ? "" : `  [${evidence}]`}  (${evidence})`); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -30,7 +29,7 @@ const used = new Map();
 async function code(label) {
   for (let i = 0; i < 70; i += 1) {
     const s = totpStep();
-    if (used.get(label) !== s) { used.set(label, s); return generateTotp(base32Decode(keys[label]), s); }
+    if (used.get(label) !== s) { used.set(label, s); return generateTotp(base32Decode(keys[label].reveal()), s); }
     await sleep(1000);
   }
   throw new Error("no fresh step");
