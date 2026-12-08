@@ -55,9 +55,21 @@ router.get("/admins", async (_req, res, next) => {
   } catch (error) { next(error); }
 });
 
-async function activeOwnerCount(excludingUserId) {
-  const owners = await prisma.user.findMany({ where: { role: "SUPER_ADMIN", status: "ACTIVE", id: { not: excludingUserId || undefined }, OR: [{ adminRole: null }, { adminRole: "PLATFORM_OWNER" }] }, select: { id: true } });
-  return owners.length;
+const ownerWhere = { role: "SUPER_ADMIN", status: "ACTIVE", OR: [{ adminRole: null }, { adminRole: "PLATFORM_OWNER" }] };
+
+// Changes to administrators are serialized and re-checked inside the lock: two owners acting on each
+// other at the same moment must not both succeed, or the platform could be left with no owner.
+async function changeAdministrator(actorUserId, targetUserId, removesOwner, change) {
+  return prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('loohar-admin-change'))`;
+    if (!await tx.user.findFirst({ where: { ...ownerWhere, id: actorUserId }, select: { id: true } })) {
+      throw Object.assign(new Error("Your administrator access changed. Sign in again."), { status: 403, code: "ADMIN_PERMISSION_DENIED" });
+    }
+    if (removesOwner && !await tx.user.count({ where: { ...ownerWhere, id: { not: targetUserId } } })) {
+      throw Object.assign(new Error("The last platform owner cannot be removed."), { status: 409, code: "ADMIN_LAST_OWNER" });
+    }
+    return change(tx);
+  });
 }
 
 router.patch("/admins/:userId/role", validate(z.object({ body: z.object({ role: roleEnum, approvalId: z.string().optional() }) })), async (req, res, next) => {
@@ -66,12 +78,8 @@ router.patch("/admins/:userId/role", validate(z.object({ body: z.object({ role: 
     const target = await prisma.user.findUnique({ where: { id: req.params.userId }, select: { id: true, role: true, adminRole: true, status: true } });
     if (!target || target.role !== "SUPER_ADMIN") return res.status(404).json({ error: "Administrator not found", code: "ADMIN_NOT_FOUND" });
     const before = effectiveAdminRole(target);
-    if (before === "PLATFORM_OWNER" && req.body.role !== "PLATFORM_OWNER" && await activeOwnerCount(target.id) < 1) {
-      return res.status(409).json({ error: "The last platform owner cannot be demoted.", code: "ADMIN_LAST_OWNER" });
-    }
-    await prisma.$transaction([
-      prisma.user.update({ where: { id: target.id }, data: { adminRole: req.body.role, sessionVersion: { increment: 1 } } })
-    ]);
+    await changeAdministrator(req.user.id, target.id, before === "PLATFORM_OWNER" && req.body.role !== "PLATFORM_OWNER", (tx) =>
+      tx.user.update({ where: { id: target.id }, data: { adminRole: req.body.role, sessionVersion: { increment: 1 } } }));
     await revokeAllUserSessions({ userId: target.id, reason: "admin_role_changed" });
     await recordAudit({ actorUserId: req.user.id, action: "admin.role.changed", entityType: "User", entityId: target.id, metadata: { from: before, to: req.body.role, approvalId: req.body.approvalId } });
     res.json({ administrator: { id: target.id, role: req.body.role } });
@@ -699,16 +707,16 @@ router.patch("/users/:userId/status", async (req, res, next) => {
       if (!req.adminPermissions?.includes("admin.manage")) {
         return res.status(403).json({ error: "Only a platform owner can change an administrator's status.", code: "ADMIN_PERMISSION_DENIED" });
       }
-      if (status !== "ACTIVE" && effectiveAdminRole(existing) === "PLATFORM_OWNER" && await activeOwnerCount(existing.id) < 1) {
-        return res.status(409).json({ error: "The last platform owner cannot be disabled.", code: "ADMIN_LAST_OWNER" });
-      }
     }
     const revokesSessions = ["DISABLED", "PASSWORD_RESET_REQUIRED", "SUSPENDED", "DELETED"].includes(status);
-    const user = await prisma.user.update({
+    const update = (db) => db.user.update({
       where: { id: existing.id },
       data: { status, ...(revokesSessions ? { sessionVersion: { increment: 1 } } : {}) },
       select: { id: true, email: true, name: true, role: true, status: true, restaurantId: true, forcePasswordChange: true, temporaryPassword: true, passwordChangedAt: true, lastLoginAt: true, sessionVersion: true }
     });
+    const user = existing.role === "SUPER_ADMIN"
+      ? await changeAdministrator(req.user.id, existing.id, status !== "ACTIVE" && effectiveAdminRole(existing) === "PLATFORM_OWNER", update)
+      : await update(prisma);
     if (revokesSessions) {
       await revokeAllUserSessions({ userId: user.id, reason: `user_status_${status.toLowerCase()}` });
     }

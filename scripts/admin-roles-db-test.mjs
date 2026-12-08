@@ -221,6 +221,7 @@ test("only a platform owner can change another administrator's status", async ()
     assert.equal(refused.json.code, "ADMIN_PERMISSION_DENIED", status);
   }
   assert.equal((await prisma.user.findUnique({ where: { id: target.id } })).status, "ACTIVE");
+  made.raceAdmins = [security, target];
   // Security administrators still manage ordinary users.
   const staff = await makeUser("RESTAURANT_OWNER", made.r1.id, "status-restaurant-user");
   assert.equal((await A(security.token, "PATCH", `/users/${staff.id}/status`, { status: "DISABLED" })).status, 200);
@@ -383,4 +384,20 @@ test("asset tags are unique within a restaurant, reusable across restaurants, an
   await makeDevice(made.r1.id, "tag-a", { assetTag: `${run}-T1` });
   await assert.rejects(() => makeDevice(made.r1.id, "tag-b", { assetTag: `${run}-T1` }), "duplicate in one restaurant");
   await makeDevice(made.r2.id, "tag-c", { assetTag: `${run}-T1` });
+});
+
+test("two owners disabling each other at once cannot both succeed, and the loser's session is dead", async () => {
+  // Reuses two enrolled administrators from the status test; the enrolment limiter stays on.
+  const [x, y] = made.raceAdmins;
+  await prisma.user.updateMany({ where: { id: { in: [x.id, y.id] } }, data: { adminRole: "PLATFORM_OWNER" } });
+  await Promise.all([fresh(x), fresh(y)]);
+  const results = await Promise.all([
+    A(x.token, "PATCH", `/users/${y.id}/status`, { status: "DISABLED" }),
+    A(y.token, "PATCH", `/users/${x.id}/status`, { status: "DISABLED" })
+  ]);
+  assert.equal(results.filter((r) => r.status === 200).length, 1, `statuses ${results.map((r) => r.status)}`);
+  const [winner, loser] = results[0].status === 200 ? [x, y] : [y, x];
+  assert.equal((await prisma.user.findUnique({ where: { id: winner.id } })).status, "ACTIVE");
+  assert.ok([401, 403].includes((await A(loser.token, "GET", "/me/permissions")).status), "disabled session is refused");
+  assert.ok(await prisma.auditLog.findFirst({ where: { action: "user.disabled", actorUserId: winner.id, entityId: loser.id } }));
 });
