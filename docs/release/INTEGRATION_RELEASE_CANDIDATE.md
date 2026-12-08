@@ -35,13 +35,17 @@ No duplicate identifiers (there is no 20261210; nothing is missing). Fresh insta
 ## 4. Test results on 483d3c9 (local, fresh database)
 npm ci, prisma validate and migrate, secret scan, production dependency audit (high), lint, security scan, web build, main test suite with browser render gate, 36 of 36 database suites: all passed. Lockfile needed no regeneration.
 
-Mobile (staging API): signed APK and AAB for four apps; all four launch on an Android emulator and an iOS simulator. Launch only: no sign-in, sale, offline or printing acceptance on any device. Artifacts: `Documents/Loohar/Builds/integration-483d3c9-staging/` with SHA256SUMS.
+Mobile (staging API, inventory in `Documents/Loohar/Release/MOBILE_ARTIFACT_INVENTORY.md`): unsigned iOS archives at build 369; signed APK and AAB for four apps; all four launch on an Android emulator and an iOS simulator. Launch only: no sign-in, sale, offline or printing acceptance on any device. Artifacts: `Documents/Loohar/Builds/integration-483d3c9-staging/` with SHA256SUMS.
 
-The hosted staging certification covers `4c4f0fe`, **not** this commit.
+The hosted staging certification covers `4c4f0fe`, **not** this commit. Evidence kept in `Documents/Loohar/Release/evidence-483d3c9-ci/`.
+
+Database suites passed (36): `financial-integrity-db`, `checkout-idempotency-db`, `stripe-webhook-hardening-db`, `financial-correction-ledger-db`, `financial-correction-policy-db`, `refund-idempotency-db`, `driver-claim-race-db`, `platform-billing-webhook-ledger-db`, `mfa-auth-db`, `search-index-db`, `authz-money-hardening-db`, `schema-migration-drift-db`, `online-fulfillment-db`, `starter-entitlements-db`, `storefront-checkout-db`, `basic-reporting-db`, `super-admin-authz-db`, `pilot-tenant-isolation-db`, `pilot-onboarding-db`, `pos-tips-db`, `pos-terminal-db`, `pos-cash-drawer-setup-db`, `super-admin-recovery-db`, `checkout-replay-intent-db`, `pos-drawer-race-db`, `coupon-usage-limit-db`, `refund-reconciliation-db`, `customer-account-deletion-db`, `pos-closed-shift-cash-db`, `pos-cash-lifecycle-db`, `logout-expired-token-db`, `restaurant-separation-db`, `checkout-customer-binding-db`, `support-session-db`, `admin-roles-db`, `account-expiry-db`.
+
+iOS simulator UI tests of this source against the staging API (`4c4f0fe`): signed-out checks 3/3 for POS, Restaurant and Driver; POS signed-in flow passed (two-step code, device registration, PIN unlock, register home); Restaurant and Driver signed-in skipped; Customer not covered.
 
 ## 5. Security findings still open
 - INC-2026-12-04-01: owner confirmation and account cleanup.
-- 2026-12-08: passwords of three temporary staging administrators were printed into a local session transcript (two-step keys were not). They expire about 2026-12-09 07:48 UTC.
+- INC-2026-12-08-01: passwords of two temporary staging administrators were printed into a local session transcript. Contained 2026-12-08 20:15 UTC (accounts disabled, sessions revoked). Prevention work is on `loohar-credential-safety-v01`, not part of this candidate.
 - Revoking a device credential does not stop selling: POS requests do not use it.
 - CSP is report-only.
 
@@ -54,6 +58,8 @@ Offline: no unlock after lock or restart; no receipt or kitchen ticket offline; 
 Devices: no app enrols or sends heartbeats yet; no command signing on hosted environments.
 Printing: no settings screen, retry timer or uncertain-job screen; no station splitting; SUNMI bridge has no implementation; no physical printer tested. Simulated tests only.
 Screens missing: refund approvals, reason codes, day close, device credential revocation.
+
+**Deployment dependencies:** database migrations before the API; API before web; `ALLOW_NATIVE_APP_ORIGINS` set for the API the mobile apps use; email provider configured before device or finance alerts are relied on; KMS provider before remote device commands; payment provider accounts for card flows.
 
 ## 7. Deployment sequence (needs explicit approval at each step)
 1. Staging: note backup time, apply migrations, deploy API, deploy web, run API and browser certification with fresh accounts, run the expiry boundary suite.
