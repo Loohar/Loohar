@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { prisma } from "../../config/prisma.js";
 import { recordAudit } from "../../services/auditService.js";
-import { appendCorrection, settleCorrectionForRefund, businessDateFor, resolveTimeZone } from "../../services/correctionLedgerService.js";
+import { correctionKeyHash, appendCorrection, settleCorrectionForRefund, businessDateFor, resolveTimeZone } from "../../services/correctionLedgerService.js";
 import { authorizeCorrection, consumeApprovals } from "../../services/correctionAuthorizationService.js";
 import { notifyCorrectionEvents } from "../../services/correctionNotificationService.js";
 import { providerActionFor } from "../../services/processorCorrectionRules.js";
@@ -1012,6 +1012,45 @@ function isDefiniteStripeRejection(error) {
 
 // Records a refund the provider already performed and Loohar did not create. Idempotent: a
 // redelivery of the same provider refund hits the unique providerRefundId and is acknowledged.
+// Records what the provider already did with disputed funds; it never moves money. Events may repeat or
+// arrive in either order, so each direction is written once per dispute and the two simply sum.
+async function recordDisputeFunds({ payment, object, eventAccount, withdrawn }) {
+  const amountCents = Number(object.amount || 0);
+  if (!object.id || !Number.isInteger(amountCents) || amountCents <= 0) return { ignored: true, reason: "dispute_without_amount" };
+  const merchant = await prisma.restaurantMerchantAccount.findUnique({ where: { restaurantId_provider: { restaurantId: payment.restaurantId, provider: "STRIPE_CONNECT" } }, select: { stripeAccountId: true } });
+  if (!eventAccount || eventAccount !== merchant?.stripeAccountId) return { ignored: true, reason: "payment_event_mismatch" };
+  const idempotencyKey = `dispute-${withdrawn ? "withdrawn" : "reinstated"}:${object.id}`;
+  return prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${idempotencyKey}))`;
+    if (await tx.financialCorrectionEntry.findUnique({ where: { idempotencyKeyHash: correctionKeyHash(payment.restaurantId, idempotencyKey) }, select: { id: true } })) {
+      return { ignored: true, reason: "dispute_already_recorded" };
+    }
+    const order = await tx.order.findUnique({ where: { id: payment.orderId }, select: { locationId: true, createdAt: true } });
+    const timeZone = await resolveTimeZone(tx, payment.restaurantId, order?.locationId);
+    const now = new Date();
+    await appendCorrection(tx, {
+      restaurantId: payment.restaurantId,
+      locationId: order?.locationId || null,
+      kind: withdrawn ? "CHARGEBACK_ADJUSTMENT" : "CHARGEBACK_REVERSAL",
+      orderId: payment.orderId,
+      orderPaymentId: payment.id,
+      idempotencyKey,
+      request: { disputeId: object.id, amountCents },
+      reasonCode: "PROVIDER_INITIATED",
+      reasonNote: `Card dispute (${String(object.reason || "reason not given").slice(0, 60)}): funds ${withdrawn ? "withdrawn" : "returned"} by the payment provider.`,
+      amountCents: withdrawn ? -amountCents : amountCents,
+      before: { paymentStatus: payment.status },
+      after: { disputeStatus: object.status || null },
+      status: "COMPLETED",
+      businessDate: businessDateFor(order?.createdAt || now, timeZone),
+      postedBusinessDate: businessDateFor(now, timeZone),
+      actorType: "SYSTEM",
+      now
+    });
+    return { disputeRecorded: true };
+  });
+}
+
 async function mirrorProviderRefund({ payment, object }) {
   const amountCents = Number(object.amount || 0);
   if (!Number.isInteger(amountCents) || amountCents <= 0) return { ignored: true, reason: "refund_without_amount" };
@@ -1328,6 +1367,9 @@ async function applyStripeConnectEvent({ eventType, object, accountObject, accou
     });
     await settleCorrectionForRefund(prisma, updatedRefund.id, updatedRefund.status);
     return { received: true, refundUpdated: true };
+  }
+  if (["charge.dispute.funds_withdrawn", "charge.dispute.funds_reinstated"].includes(eventType)) {
+    return { received: true, ...(await recordDisputeFunds({ payment, object, eventAccount, withdrawn: eventType.endsWith("withdrawn") })) };
   }
   if (eventType === "charge.refunded") {
     const refundedAmount = Number(object.amount_refunded || 0);

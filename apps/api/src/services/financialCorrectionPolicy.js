@@ -10,7 +10,8 @@ export const CORRECTION_KINDS = Object.freeze([
   "TIP_ADJUSTMENT",
   "CASH_CORRECTION",
   "PAYMENT_METHOD_CORRECTION",
-  "CHARGEBACK_ADJUSTMENT"
+  "CHARGEBACK_ADJUSTMENT",
+  "CHARGEBACK_REVERSAL"
 ]);
 
 // Kinds that reduce what was collected and so count against the original captured amount.

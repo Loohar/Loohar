@@ -112,6 +112,23 @@ for (const [final, ledger, net] of [["failed", "FAILED", 2000], ["succeeded", "C
   });
 }
 
+test("a dispute removes money once, a won dispute returns it once, in any order, for the right account only", async () => {
+  const t = await tenant(), o = await order(t), p = await card(t, o);
+  await prisma.restaurantMerchantAccount.create({ data: { restaurantId: t.r.id, provider: "STRIPE_CONNECT", stripeAccountId: `acct_${t.r.id}` } });
+  let n = 0;
+  const hook = (type, account = `acct_${t.r.id}`) => op.handleStripeConnectWebhook({ id: `${run}-dp-${o.id}-${n += 1}`, type, account, data: { object: { id: `dp_${o.id}`, object: "dispute", payment_intent: p.providerPaymentIntentId, amount: 900, status: "needs_response", reason: "fraudulent" } } });
+  await hook("charge.dispute.funds_withdrawn", "acct_someone_else");
+  assert.equal((await preview(t)).totals.netCollectedCents, 2000, "another account's event changes nothing");
+  await hook("charge.dispute.funds_withdrawn");
+  await hook("charge.dispute.funds_withdrawn");
+  assert.equal((await preview(t)).totals.netCollectedCents, 1100);
+  await hook("charge.dispute.funds_reinstated");
+  await hook("charge.dispute.funds_reinstated");
+  assert.equal((await preview(t)).totals.netCollectedCents, 2000);
+  const rows = await prisma.financialCorrectionEntry.findMany({ where: { orderPaymentId: p.id }, orderBy: { createdAt: "asc" } });
+  assert.deepEqual(rows.map((r) => [r.kind, r.amountCents]), [["CHARGEBACK_ADJUSTMENT", -900], ["CHARGEBACK_REVERSAL", 900]]);
+});
+
 test("card refunds and refund approvals are refused inside a support session", () => {
   const routes = readFileSync(new URL("../apps/api/src/routes/orderPayments.js", import.meta.url), "utf8");
   assert.match(routes, /"\/refund", requireAuth, forbidInSupportSession,/);
