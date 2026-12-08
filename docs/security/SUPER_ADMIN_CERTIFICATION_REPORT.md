@@ -153,3 +153,22 @@ Credential files under `~/.loohar/staging-accounts/` (mode 600) should be delete
 ## Production approval status
 
 None requested. A production release of this branch needs a separate approval naming an exact commit, a migration plan for `20261207090000_device_fleet`, and a rollback plan.
+
+## API suite on staging 4c4f0fe, 2026-12-08 (accounts run 6f21cf)
+
+Original run: 93 passed, 7 failed, 0 skipped. The original log is kept unchanged (`Documents/Loohar/Release/evidence-2026-12-08-staging/`).
+
+| Failure | Cause | Retest |
+|---|---|---|
+| SUP-00 | Suite defect: STEP-01 suspended test restaurant B and never restored it | Restored; owner B signs in: pass 20:10 UTC |
+| Five AUDIT checks | Suite defect: read with an expired administrator token | Fresh session: all five pass 20:10 UTC |
+| EXP-03 | Suite defect: ran about 25 minutes before the account expired | At the real expiry 20:33:20: token 403 AUTH_ACCOUNT_EXPIRED, sign-in 403 AUTH_USER_INACTIVE: pass |
+
+Reclassified:
+- **STEP-01: unverified.** The original "pass" was a 200 on a still-fresh session; it proved nothing.
+- **SUP-08, SUP-09: unverified.** They passed while restaurant B was suspended, so the refusal may not be the tenant check.
+- Original EXP-02 pass: invalid (before expiry); replaced by the boundary retest.
+
+**Result: 97 passed, 0 failed, 0 skipped, 3 unverified. Not complete certification.**
+Added the same day: both restaurant owners are refused on the other's support history, POS devices, POS config, staff and orders (403), and no token gets 401. This is owner isolation; it does not replace SUP-08/09 (support session).
+To close: fresh accounts, the corrected suite and `scripts/staging-step-up-e2e.mjs` from `loohar-credential-safety-v01`.
