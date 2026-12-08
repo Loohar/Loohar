@@ -4,6 +4,8 @@ import { prisma } from "../config/prisma.js";
 import { FEATURE } from "../config/entitlements.js";
 import { assertFeatureForRestaurant, assertUsageWithinEntitlement, loadRestaurantEntitlements } from "../middleware/entitlements.js";
 import { recordAudit } from "./auditService.js";
+import { createAuthSession } from "./authSessionService.js";
+import { IDLE_LOCK_MINUTES, PIN_SESSION_MAX_MS, idleLockMinutes } from "./posPinSessionScope.js";
 import { menuItemSendToKitchen, withMenuCustomizationModes } from "./menuCustomizationService.js";
 import { validateSelectedModifiers } from "./modifierValidationService.js";
 import { assemblePosMenuCategories } from "./posMenuReadModel.js";
@@ -13,6 +15,7 @@ import { findValidLocationTaxConfiguration } from "./taxProfileService.js";
 import {
   signPosOfflineConfigurationProof,
   signPosOfflineMenuItemProof,
+  signAccessToken,
   signPosSessionToken,
   verifyPosOfflineConfigurationProof,
   verifyPosOfflineMenuItemProof
@@ -95,7 +98,9 @@ const POS_MINIMUM_TIP_CEILING_CENTS = 10_000;
 const ACTIVE_RESTAURANT_STATUSES = new Set(["ACTIVE"]);
 const POS_ROLES = new Set(["TENANT_OWNER", "RESTAURANT_OWNER", "RESTAURANT_ADMIN", "RESTAURANT_MANAGER", "CASHIER", "SERVER"]);
 const PIN_MANAGEMENT_ROLES = new Set(["TENANT_OWNER", "RESTAURANT_OWNER", "RESTAURANT_ADMIN", "RESTAURANT_MANAGER"]);
+// Existing PINs of 4 or 5 digits still unlock a password-signed-in register; new PINs and PIN sign-in need 6.
 const POS_PIN_PATTERN = /^\d{4,8}$/;
+const NEW_POS_PIN_PATTERN = /^\d{6,8}$/;
 const POS_PIN_MAX_ATTEMPTS = 5;
 const POS_PIN_LOCKOUT_MS = 5 * 60 * 1000;
 const OPEN_ORDER_STATUSES = ["PENDING", "ACCEPTED", "PREPARING", "READY", "PICKED_UP", "ON_THE_WAY"];
@@ -393,16 +398,23 @@ export async function cashierPinStatus({ restaurantId, user }) {
   return pinStatusForStaff(staff);
 }
 
-async function recordPinFailure({ staff, user, restaurantId, deviceId = null, ipAddress = null, userAgent = null, action }) {
-  // Atomic increment: parallel wrong guesses cannot all read the same counter and skip the lockout.
-  const counted = await prisma.restaurantStaff.update({
-    where: { id: staff.id },
-    data: { posPinFailedAttempts: { increment: 1 } },
-    select: { posPinFailedAttempts: true }
+// An attempt is reserved before the PIN is compared, so parallel guesses cannot exceed the limit.
+async function verifyStaffPin({ staff, user, pin, pattern = POS_PIN_PATTERN, restaurantId, deviceId = null, ipAddress = null, userAgent = null, action }) {
+  const now = new Date();
+  const notLocked = { OR: [{ posPinLockedUntil: null }, { posPinLockedUntil: { lte: now } }] };
+  const reserved = await prisma.restaurantStaff.updateMany({
+    where: { id: staff.id, posPinFailedAttempts: { lt: POS_PIN_MAX_ATTEMPTS }, ...notLocked },
+    data: { posPinFailedAttempts: { increment: 1 } }
   });
-  const failedAttempts = counted.posPinFailedAttempts;
-  const lockedUntil = failedAttempts >= POS_PIN_MAX_ATTEMPTS ? new Date(Date.now() + POS_PIN_LOCKOUT_MS) : null;
-  if (lockedUntil) {
+  if (reserved.count && pattern.test(String(pin || "")) && await bcrypt.compare(String(pin), staff.posPinHash)) {
+    await prisma.restaurantStaff.update({ where: { id: staff.id }, data: { posPinFailedAttempts: 0, posPinLockedUntil: null } });
+    return;
+  }
+  const current = await prisma.restaurantStaff.findUnique({ where: { id: staff.id }, select: { posPinFailedAttempts: true, posPinLockedUntil: true } });
+  const failedAttempts = current.posPinFailedAttempts;
+  let lockedUntil = current.posPinLockedUntil > now ? current.posPinLockedUntil : null;
+  if (!lockedUntil && failedAttempts >= POS_PIN_MAX_ATTEMPTS) {
+    lockedUntil = new Date(Date.now() + POS_PIN_LOCKOUT_MS);
     await prisma.restaurantStaff.update({ where: { id: staff.id }, data: { posPinFailedAttempts: 0, posPinLockedUntil: lockedUntil } });
   }
   await recordAudit({
@@ -416,7 +428,7 @@ async function recordPinFailure({ staff, user, restaurantId, deviceId = null, ip
   throw httpError(lockedUntil ? "Too many incorrect PIN attempts. Try again later." : "Incorrect POS PIN.", lockedUntil ? 423 : 401, {
     code: lockedUntil ? "POS_PIN_LOCKED" : "POS_PIN_INCORRECT",
     lockedUntil,
-    attemptsRemaining: Math.max(0, POS_PIN_MAX_ATTEMPTS - failedAttempts)
+    attemptsRemaining: lockedUntil ? 0 : Math.max(0, POS_PIN_MAX_ATTEMPTS - failedAttempts)
   });
 }
 
@@ -428,15 +440,14 @@ function assertPinNotLocked(staff) {
 
 export async function setCashierPin({ restaurantId, user, pin, currentPin }) {
   await assertPosPermission(user, restaurantId, POS_PERMISSION.ACCESS);
-  if (!POS_PIN_PATTERN.test(String(pin || ""))) {
-    throw httpError("POS PIN must contain 4 to 8 digits.", 400, { code: "POS_PIN_INVALID" });
+  if (!NEW_POS_PIN_PATTERN.test(String(pin || ""))) {
+    throw httpError("POS PIN must contain 6 to 8 digits.", 400, { code: "POS_PIN_INVALID" });
   }
   const existingStaff = await activeStaffProfile(restaurantId, user.id);
   if (existingStaff?.posPinHash) {
     // Changing an existing PIN requires the current one, so an access token alone cannot reset it.
     assertPinNotLocked(existingStaff);
-    const matches = POS_PIN_PATTERN.test(String(currentPin || "")) && await bcrypt.compare(String(currentPin), existingStaff.posPinHash);
-    if (!matches) await recordPinFailure({ staff: existingStaff, user, restaurantId, action: "pos.pin.change_failed" });
+    await verifyStaffPin({ staff: existingStaff, user, pin: currentPin, restaurantId, action: "pos.pin.change_failed" });
   }
   const staff = await ensurePinStaffProfile(restaurantId, user);
   const posPinHash = await bcrypt.hash(String(pin), 12);
@@ -472,11 +483,7 @@ export async function unlockPosDevice({ restaurantId, user, pin, deviceId, finge
   const locationId = await resolvePosLocationId(restaurantId, device.locationId);
   assertStaffLocationAccess(staff, locationId);
   const now = new Date();
-  assertPinNotLocked(staff);
-  const valid = POS_PIN_PATTERN.test(String(pin || "")) && await bcrypt.compare(String(pin), staff.posPinHash);
-  if (!valid) {
-    await recordPinFailure({ staff, user, restaurantId, deviceId: device.id, ipAddress, userAgent, action: "pos.pin.failed" });
-  }
+  await verifyStaffPin({ staff, user, pin, restaurantId, deviceId: device.id, ipAddress, userAgent, action: "pos.pin.failed" });
   await prisma.restaurantStaff.update({
     where: { id: staff.id },
     data: { posPinFailedAttempts: 0, posPinLockedUntil: null, posLastUnlockedAt: now }
@@ -2990,4 +2997,110 @@ export async function closeShift({ restaurantId, user, shiftId, body }) {
     metadata: { cashDrawerId: shift.cashDrawerId, countedCashCents: closingCashCents, drawerReconciliation }
   });
   return updated;
+}
+
+// ---------- Employee PIN sign-in on an activated register ----------
+// The device credential only says which register is asking. It lists names and checks a PIN; it can do nothing else.
+
+async function registerForCredential(auth) {
+  const device = await prisma.posDevice.findFirst({
+    where: { id: auth.deviceId, restaurantId: auth.restaurantId, status: "ACTIVE" },
+    include: { restaurant: { select: { status: true, settingsJson: true } } }
+  });
+  if (!device || !POS_SESSION_DEVICE_TYPES.includes(device.deviceType)) {
+    throw httpError("This device is not registered as a POS register.", 403, { code: "POS_DEVICE_NOT_REGISTER" });
+  }
+  if (["SUSPENDED", "DELETED"].includes(device.restaurant.status)) {
+    throw httpError("Tenant access denied", 403, { code: "AUTH_TENANT_FORBIDDEN" });
+  }
+  return { device, locationId: await resolvePosLocationId(auth.restaurantId, device.locationId) };
+}
+
+const signInUser = { id: true, email: true, name: true, role: true, status: true, restaurantId: true, sessionVersion: true, accessExpiresAt: true };
+
+function canUsePinSignIn(staff, restaurantId, locationId) {
+  const user = staff.user;
+  const locations = staffLocationIds(staff);
+  return Boolean(staff.posPinHash)
+    && user.restaurantId === restaurantId
+    && user.status === "ACTIVE"
+    && user.role !== "SUPER_ADMIN"
+    && !(user.accessExpiresAt && user.accessExpiresAt <= new Date())
+    && (ROLE_PERMISSIONS[user.role] || []).includes(POS_PERMISSION.ACCESS)
+    && (!locations.length || locations.includes(locationId));
+}
+
+export async function listPinSignInStaff({ auth }) {
+  const { device, locationId } = await registerForCredential(auth);
+  const staff = await prisma.restaurantStaff.findMany({
+    where: { restaurantId: auth.restaurantId, active: true, posPinHash: { not: null } },
+    include: { user: { select: signInUser } }
+  });
+  return {
+    device: { id: device.id, name: device.name, locationId },
+    idleLockMinutes: idleLockMinutes(device.restaurant.settingsJson),
+    staff: staff.filter((entry) => canUsePinSignIn(entry, auth.restaurantId, locationId))
+      .map((entry) => ({ staffId: entry.id, name: entry.user.name, role: entry.user.role }))
+      .sort((a, b) => a.name.localeCompare(b.name))
+  };
+}
+
+// Ends every PIN session on one register. Held and open orders are untouched and keep their owner.
+export async function lockRegisterSessions({ restaurantId, deviceId, reason = "pin_register_locked", db = prisma }) {
+  const ended = await db.authSession.updateMany({
+    where: { restaurantId, revokedAt: null, metadata: { path: ["posPin", "deviceId"], equals: deviceId } },
+    data: { revokedAt: new Date(), revokedReason: reason }
+  });
+  return ended.count;
+}
+
+export async function signInWithStaffPin({ auth, staffId, pin, req }) {
+  const { device, locationId } = await registerForCredential(auth);
+  const staff = await prisma.restaurantStaff.findFirst({
+    where: { id: String(staffId || ""), restaurantId: auth.restaurantId, active: true },
+    include: { user: { select: signInUser } }
+  });
+  // One answer for unknown, other-restaurant, other-location and ineligible employees.
+  if (!staff || !canUsePinSignIn(staff, auth.restaurantId, locationId)) {
+    throw httpError("This employee cannot sign in on this register.", 403, { code: "POS_PIN_SIGN_IN_DENIED" });
+  }
+  const user = staff.user;
+  const ipAddress = req.ip || null;
+  const userAgent = req.get("user-agent") || null;
+  await verifyStaffPin({ staff, user, pin, pattern: NEW_POS_PIN_PATTERN, restaurantId: auth.restaurantId, deviceId: device.id, ipAddress, userAgent, action: "pos.pin.failed" });
+
+  const idleMinutes = idleLockMinutes(device.restaurant.settingsJson);
+  const { session } = await prisma.$transaction(async (tx) => {
+    // Serialized per register: two people switching at once leave exactly one signed in.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`pos-pin:${device.id}`}))`;
+    await lockRegisterSessions({ restaurantId: auth.restaurantId, deviceId: device.id, reason: "pin_employee_switched", db: tx });
+    return createAuthSession({
+      user, req, tx,
+      expiresAt: new Date(Date.now() + PIN_SESSION_MAX_MS),
+      sessionMetadata: { posPin: { deviceId: device.id, staffId: staff.id, idleMs: idleMinutes * 60_000 } }
+    });
+  });
+  await prisma.restaurantStaff.update({ where: { id: staff.id }, data: { posLastUnlockedAt: new Date() } });
+  await recordAudit({ actorUserId: user.id, restaurantId: auth.restaurantId, action: "pos.pin.signed_in", entityType: "PosDevice", entityId: device.id, metadata: { staffId: staff.id, locationId, ipAddress, userAgent } });
+  // The refresh token is deliberately not returned: a register session ends by locking and is not renewed.
+  return {
+    accessToken: signAccessToken(user, session, { expiresIn: "12h" }),
+    posSessionToken: signPosSessionToken({ sessionId: session.id, userId: user.id, restaurantId: auth.restaurantId, staffId: staff.id, deviceId: device.id, locationId }),
+    idleLockMinutes: idleMinutes,
+    device: { id: device.id, name: device.name, locationId },
+    employee: { id: user.id, name: user.name, role: user.role }
+  };
+}
+
+export async function setIdleLockMinutes({ restaurantId, user, minutes }) {
+  await assertPosPermission(user, restaurantId, POS_PERMISSION.MANAGE_DEVICES);
+  const value = Number(minutes);
+  if (!Number.isInteger(value) || value < IDLE_LOCK_MINUTES.min || value > IDLE_LOCK_MINUTES.max) {
+    throw httpError(`The idle lock must be ${IDLE_LOCK_MINUTES.min} to ${IDLE_LOCK_MINUTES.max} minutes.`, 400, { code: "POS_IDLE_LOCK_INVALID" });
+  }
+  const restaurant = await prisma.restaurant.findUnique({ where: { id: restaurantId }, select: { settingsJson: true } });
+  const settings = restaurant?.settingsJson || {};
+  await prisma.restaurant.update({ where: { id: restaurantId }, data: { settingsJson: { ...settings, pos: { ...(settings.pos || {}), idleLockMinutes: value } } } });
+  await recordAudit({ actorUserId: user.id, restaurantId, action: "pos.idle_lock.updated", entityType: "Restaurant", entityId: restaurantId, metadata: { minutes: value } });
+  return { idleLockMinutes: value };
 }

@@ -2,6 +2,7 @@ import { isSessionExpired, loadSessionForAccessToken, revokeAuthSession, touchAu
 import { mfaEnforcementEnabled, roleRequiresMfa } from "../services/mfaService.js";
 import { verifyAccessToken } from "../utils/tokens.js";
 import { prisma } from "../config/prisma.js";
+import { assertPinSession } from "../services/posPinSessionScope.js";
 
 export function authError(res, status, code, error) {
   return res.status(status).json({ error, code });
@@ -16,7 +17,7 @@ function accessError(message, status, code) {
 
 // `restricted` lets a session that still owes MFA enrollment or a forced password change reach
 // only the routes needed to complete that step (auth status, MFA setup, password change, logout).
-export async function authenticateAccessToken(token, { restricted = false } = {}) {
+export async function authenticateAccessToken(token, { restricted = false, request = null } = {}) {
   if (!token) throw accessError("Missing bearer token", 401, "AUTH_ACCESS_TOKEN_MISSING");
 
   const payload = verifyAccessToken(token);
@@ -64,10 +65,12 @@ export async function authenticateAccessToken(token, { restricted = false } = {}
     throw accessError("Tenant access denied", 403, "AUTH_TENANT_FORBIDDEN");
   }
 
-  if (user.mfaEnabled && !session.mfaVerifiedAt) {
+  const pinSession = Boolean(session.metadata?.posPin);
+  if (pinSession) await assertPinSession({ session, user, request });
+  if (!pinSession && user.mfaEnabled && !session.mfaVerifiedAt) {
     throw accessError("Multi-factor verification is required", 401, "AUTH_MFA_REQUIRED");
   }
-  const mfaEnrollmentRequired = mfaEnforcementEnabled() && roleRequiresMfa(user.role) && !user.mfaEnabled;
+  const mfaEnrollmentRequired = !pinSession && mfaEnforcementEnabled() && roleRequiresMfa(user.role) && !user.mfaEnabled;
   const passwordChangeRequired = Boolean(user.forcePasswordChange) || user.status === "PASSWORD_RESET_REQUIRED";
   if (!restricted && mfaEnrollmentRequired) {
     throw accessError("Set up multi-factor authentication to continue", 403, "AUTH_MFA_ENROLLMENT_REQUIRED");
@@ -87,7 +90,7 @@ export async function authenticateAccessToken(token, { restricted = false } = {}
     }
   }
 
-  await touchAuthSession(session);
+  if (!pinSession) await touchAuthSession(session);
 
   return {
     id: user.id,
@@ -111,6 +114,7 @@ export async function authenticateAccessToken(token, { restricted = false } = {}
     sessionMfaVerifiedAt: session.mfaVerifiedAt || null,
     impersonatedByUserId: session.metadata?.impersonatedByUserId || null,
     supportSessionId,
+    pinSession,
     sessionId: session.id,
     sessionExpiresAt: session.expiresAt
   };
@@ -121,7 +125,7 @@ function authMiddleware({ restricted }) {
   try {
     const header = req.headers.authorization || "";
     const token = header.startsWith("Bearer ") ? header.slice(7) : null;
-    req.user = await authenticateAccessToken(token, { restricted });
+    req.user = await authenticateAccessToken(token, { restricted, request: { method: req.method, path: String(req.originalUrl || "").split("?")[0] } });
     req.tenantId = req.user.restaurantId;
     next();
   } catch (error) {

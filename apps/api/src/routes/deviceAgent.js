@@ -6,6 +6,7 @@ import { acknowledgeCommand, pendingCommandsForDevice } from "../services/device
 import { heartbeatIntervalSeconds } from "../services/deviceConnectivity.js";
 import { redeemEnrolmentCode, rotateDeviceCredential } from "../services/deviceCredentialService.js";
 import { recordHeartbeat, withConnection } from "../services/deviceFleetService.js";
+import { listPinSignInStaff, lockRegisterSessions, signInWithStaffPin } from "../services/posService.js";
 
 const router = express.Router();
 const limited = (limit, windowMs, key) => rateLimit({
@@ -45,6 +46,19 @@ router.get("/commands", limited(30, 60_000, byCredential), requireDeviceCredenti
 
 router.post("/commands/:commandId/ack", limited(30, 60_000, byCredential), requireDeviceCredential, handle(async (req, res) => {
   res.json(await acknowledgeCommand({ restaurantId: req.device.restaurantId, deviceId: req.device.deviceId, commandId: req.params.commandId, result: req.body?.result }));
+}));
+
+// Employee sign-in on an activated register. Limits are per register, after the credential is verified.
+const byDevice = (req) => `pin:${req.device.deviceId}`;
+router.get("/staff", requireDeviceCredential, limited(60, 60_000, byDevice), handle(async (req, res) => {
+  res.json(await listPinSignInStaff({ auth: req.device }));
+}));
+router.post("/staff-session", requireDeviceCredential, limited(30, 5 * 60_000, byDevice), handle(async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  res.status(201).json(await signInWithStaffPin({ auth: req.device, staffId: req.body?.staffId, pin: req.body?.pin, req }));
+}));
+router.post("/staff-session/lock", requireDeviceCredential, limited(60, 60_000, byDevice), handle(async (req, res) => {
+  res.json({ ended: await lockRegisterSessions({ restaurantId: req.device.restaurantId, deviceId: req.device.deviceId }) });
 }));
 
 export default router;

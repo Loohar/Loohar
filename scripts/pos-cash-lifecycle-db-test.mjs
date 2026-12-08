@@ -122,9 +122,9 @@ async function openRegister(r, user, label, openingCashCents, existingDevice = n
     device = registered.json.device;
   }
   const deviceHeaders = { "x-loohar-device-id": device.id, "x-loohar-device-fingerprint": fingerprint };
-  const pinned = await call("PATCH", `${prefix}/pin`, { token: user.token, headers: deviceHeaders, body: { pin: "4821", currentPin: "4821" } });
+  const pinned = await call("PATCH", `${prefix}/pin`, { token: user.token, headers: deviceHeaders, body: { pin: "482173", currentPin: "482173" } });
   assert.ok(pinned.status < 300, `set PIN: ${pinned.status} ${pinned.json.code}`);
-  const unlocked = await call("POST", `${prefix}/unlock`, { token: user.token, headers: deviceHeaders, body: { pin: "4821" } });
+  const unlocked = await call("POST", `${prefix}/unlock`, { token: user.token, headers: deviceHeaders, body: { pin: "482173" } });
   assert.equal(unlocked.status, 200, `unlock: ${unlocked.json.code}`);
   const headers = { ...deviceHeaders, "x-loohar-pos-session": unlocked.json.posSessionToken };
   const post = (path, body, extra = {}) => call("POST", `${prefix}${path}`, { token: user.token, headers: { ...headers, ...extra }, body });

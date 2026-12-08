@@ -25,7 +25,7 @@ const refreshSecret = () => {
   return "dev-refresh-secret";
 };
 
-export function signAccessToken(user, session = null) {
+export function signAccessToken(user, session = null, { expiresIn = "15m" } = {}) {
   return jwt.sign(
     {
       sub: user.id,
@@ -35,7 +35,7 @@ export function signAccessToken(user, session = null) {
       sessionVersion: session?.sessionVersion ?? user.sessionVersion ?? 0
     },
     accessSecret(),
-    { expiresIn: "15m" }
+    { expiresIn }
   );
 }
 

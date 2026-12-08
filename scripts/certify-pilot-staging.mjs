@@ -234,7 +234,7 @@ async function main() {
   record("Exactly one drawer exists for the terminal (L-21 on staging)");
 
   // 7. Cashier PIN, then unlock the register.
-  const pin = String(crypto.randomInt(1000, 9999));
+  const pin = String(crypto.randomInt(100000, 999999));
   const pinSet = await call(`/api/restaurants/${restaurantId}/pos/pin`, { method: "PATCH", body: { pin } });
   assert.ok([200, 201].includes(pinSet.status), `PIN setup failed: ${JSON.stringify(pinSet.payload).slice(0, 300)}`);
 

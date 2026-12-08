@@ -38,6 +38,7 @@ import {
   resolveRestaurantForPos,
   setKioskMode,
   setCashierPin,
+  setIdleLockMinutes,
   submitPosOrder,
   unlockPosDevice,
   updatePosDevice,
@@ -321,6 +322,14 @@ router.patch("/:restaurantId/pos/pin", posPinLimiter, async (req, res, next) => 
       currentPin: req.body?.currentPin
     });
     res.json({ pinStatus });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.patch("/:restaurantId/pos/idle-lock", forbidInSupportSession, async (req, res, next) => {
+  try {
+    res.json(await setIdleLockMinutes({ restaurantId: req.resolvedRestaurantId, user: req.user, minutes: req.body?.minutes }));
   } catch (error) {
     next(error);
   }

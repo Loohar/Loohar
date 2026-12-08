@@ -65,7 +65,7 @@ for (const [name, priceCents] of [["Test Burger", 1250], ["Test Salad", 950], ["
   await call(`/api/restaurants/${restaurantId}/menu/items`, { method: "POST", token, body: { name, priceCents, categoryId, isAvailable: true } });
 }
 
-const pin = String(crypto.randomInt(1000, 9999));
+const pin = String(crypto.randomInt(100000, 999999));
 const pinSet = await call(`/api/restaurants/${restaurantId}/pos/pin`, { method: "PATCH", token, body: { pin } });
 if (![200, 201].includes(pinSet.status)) fail("Cashier PIN setup", pinSet);
 

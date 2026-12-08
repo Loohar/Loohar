@@ -316,7 +316,8 @@
     "android:guard": "node scripts/android-release-guard.mjs static",
     "test:support-session-db": "node scripts/support-session-db-test.mjs",
     "test:admin-roles-db": "node scripts/admin-roles-db-test.mjs",
-    "test:account-expiry-db": "node scripts/account-expiry-db-test.mjs"
+    "test:account-expiry-db": "node scripts/account-expiry-db-test.mjs",
+    "test:pos-pin-signin-db": "node scripts/pos-pin-signin-db-test.mjs"
   },
   "devDependencies": {
     "jsqr": "^1.4.0",
