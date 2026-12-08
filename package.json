@@ -276,6 +276,7 @@
     "test:prisma-log-noise": "node --test scripts/prisma-log-noise-test.mjs",
     "test:native-app-cors": "node --test scripts/native-app-cors-test.mjs",
     "test:notification-provider-policy": "node --test scripts/notification-provider-policy-test.mjs",
+    "test:csp-report": "node --test scripts/csp-report-test.mjs",
     "test:staging-cors-isolation": "node --test scripts/staging-cors-isolation-test.mjs",
     "test:admin-security-center": "node scripts/admin-security-center-test.mjs",
     "test:device-management": "node --test scripts/device-management-test.mjs",

@@ -19,6 +19,7 @@ import posRoutes from "./routes/pos.js";
 import deviceAgentRoutes from "./routes/deviceAgent.js";
 import { startDeviceAlertScheduler } from "./services/deviceAlertScheduler.js";
 import publicRoutes from "./routes/public.js";
+import cspReportRoutes from "./routes/cspReport.js";
 import registrationRoutes from "./routes/registration.js";
 import restaurantRoutes from "./routes/restaurant.js";
 import superAdminRoutes from "./routes/superAdmin.js";
@@ -85,6 +86,8 @@ app.use("/api/webhooks/stripe-connect-accounts-v2", express.raw({ type: "applica
 app.use("/api/webhooks/stripe-connect", express.raw({ type: "application/json", limit: "2mb" }), stripeConnectWebhookRouter);
 app.use("/api/webhooks/authorize-net-platform", express.raw({ type: "application/json", limit: "2mb" }), authorizeNetPlatformWebhookRouter);
 app.use("/api/webhooks/authorize-net-orders", express.raw({ type: "application/json", limit: "2mb" }), authorizeNetOrdersWebhookRouter);
+// CSP violation reports (report-only rollout): own tiny body parser and limiter, mounted before the general JSON parser.
+app.use("/api", cspReportRoutes);
 app.use(express.json({ limit: "8mb" }));
 const posSafeReadPathPattern = /^\/api\/restaurants?\/[^/]+\/pos\/(?:bootstrap|config|menu|held-orders|devices|shifts\/current|orders\/[^/]+\/receipt)\/?$/;
 const restaurantSafeReadPathPattern = /^\/api\/restaurants?\/[^/]+\/(?:dashboard|profile|settings(?:\/(?:search|audit|[a-z0-9-]+))?|menu\/(?:categories|items|insights)|orders|drivers|dispatch|customers(?:\/summary)?|loyalty|promotions\/analytics|analytics|locations|tax-profiles|locations\/[^/]+\/tax-profile(?:\/history)?|website|domain|gallery|social-links|employees|printing|notification-settings|delivery-zones|inventory|reports\/(?:sales|operations))\/?$/;
