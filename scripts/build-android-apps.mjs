@@ -21,6 +21,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { checkProject, scanTarget } from "./android-release-guard.mjs";
 
 const APPS = ["pos", "driver", "restaurant"];
 const root = resolve(import.meta.dirname, "..");
@@ -92,6 +93,11 @@ if ((release || bundle) && !process.env.LOOHAR_ANDROID_KEYSTORE_PROPERTIES) {
     "  export LOOHAR_ANDROID_KEYSTORE_PROPERTIES=$HOME/.loohar/android/keystore.properties"
   ].join("\n"));
 }
+if ((release || bundle) && process.env.LOOHAR_ANDROID_KEYSTORE_PROPERTIES && !existsSync(process.env.LOOHAR_ANDROID_KEYSTORE_PROPERTIES)) {
+  // Gradle would otherwise skip signing silently and produce an unsigned artifact.
+  problems.push("LOOHAR_ANDROID_KEYSTORE_PROPERTIES points at a file that does not exist.");
+}
+for (const app of apps) problems.push(...checkProject(app));
 if (!androidHome) problems.push("Android SDK not found. Install it with: brew install --cask android-commandlinetools");
 
 // The licence is recorded as files under <sdk>/licenses. Only a person may accept it.
@@ -135,6 +141,13 @@ for (const app of apps) {
     }
   });
 
+  // The bundle just written must carry only this environment's API host.
+  const hostProblems = scanTarget(join(appDir, "www"), environment);
+  if (hostProblems.length) {
+    console.error(`Refusing to build ${app}: ${hostProblems.join("; ")}`);
+    process.exit(1);
+  }
+
   const task = bundle ? "bundleRelease" : (release ? "assembleRelease" : "assembleDebug");
   run("./gradlew", [task, "--no-daemon"], {
     cwd: join(appDir, "android"),
@@ -160,6 +173,11 @@ for (const app of apps) {
   }
   for (const artifact of artifacts) {
     const path = join(outputs, artifact);
+    const artifactProblems = scanTarget(path, environment);
+    if (artifactProblems.length) {
+      console.error(`Refusing to report ${artifact} as built: ${artifactProblems.join("; ")}`);
+      process.exit(1);
+    }
     // An unsigned artifact cannot be installed, so verify rather than trust the build.
     if (release || bundle) {
       // apksigner verifies APKs only; an AAB is a signed jar and is checked with the JDK's jarsigner.
