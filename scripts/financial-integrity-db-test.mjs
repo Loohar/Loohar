@@ -100,6 +100,18 @@ test("a refund raised at the payment provider reaches the correction ledger once
   assert.equal(v.reconciliation.unledgeredRefundCount, 0);
 });
 
+for (const [final, ledger, net] of [["failed", "FAILED", 2000], ["succeeded", "COMPLETED", 1300]]) {
+  test(`a pending provider refund that later has ${final} is reflected in the ledger`, async () => {
+    const t = await tenant(), o = await order(t), p = await card(t, o);
+    const hook = (status) => op.handleStripeConnectWebhook({ id: `${run}-${o.id}-${status}`, type: "refund.updated", data: { object: { id: `re_late_${o.id}`, status, amount: 700, metadata: { orderPaymentId: p.id } } } });
+    await hook("pending");
+    await hook(final);
+    const rows = await prisma.financialCorrectionEntry.findMany({ where: { orderPaymentId: p.id } });
+    assert.deepEqual(rows.map((r) => r.status), [ledger]);
+    assert.equal((await preview(t)).totals.netCollectedCents, net);
+  });
+}
+
 test("card refunds and refund approvals are refused inside a support session", () => {
   const routes = readFileSync(new URL("../apps/api/src/routes/orderPayments.js", import.meta.url), "utf8");
   assert.match(routes, /"\/refund", requireAuth, forbidInSupportSession,/);

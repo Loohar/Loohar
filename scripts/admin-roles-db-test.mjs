@@ -210,7 +210,7 @@ test("administrator roles cannot be escalated: no self-change, owner-only, exact
   assert.equal((await prisma.user.findUnique({ where: { id: owner.id } })).adminRole, "PLATFORM_ADMIN");
 });
 
-test("only a platform owner can change another administrator's status, and the last owner cannot be disabled", async () => {
+test("only a platform owner can change another administrator's status", async () => {
   const security = await makeUser("SUPER_ADMIN", null, "status-security");
   await prisma.user.update({ where: { id: security.id }, data: { adminRole: "SECURITY_ADMIN" } });
   const target = await makeUser("SUPER_ADMIN", null, "status-target-owner");
