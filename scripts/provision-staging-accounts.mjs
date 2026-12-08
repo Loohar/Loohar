@@ -1,18 +1,19 @@
-// Creates a fresh STAGING restaurant owner for hands-on testing and saves the credentials to a
-// private file on this Mac. Nothing secret is ever printed.
+// Creates a fresh STAGING restaurant owner for hands-on testing. The password, two-step key and cashier PIN
+// go to the macOS Keychain; the file on disk lists the address and restaurant only. Nothing secret is printed.
 //
-//   node scripts/provision-staging-accounts.mjs [--label owner-test] [--as-ui-fixture]
-//   node scripts/staging-totp.mjs ~/.loohar/staging-accounts/<file>.txt     (prints only the 6-digit code)
+//   node scripts/provision-staging-accounts.mjs [--label owner-test]
+//   node scripts/staging-totp.mjs <manifest.json>     (prints only the 6-digit code)
 //
 // It refuses any host other than the staging API. It uses the same public signup flow a real
 // restaurant uses, so no administrator credential is needed. The owner is enrolled in two-step
-// sign-in (required for privileged roles) and given a small menu. The file is created with mode 600
-// in a directory outside the repository; open it yourself (open -e <file>) and never paste it in chat.
+// sign-in (required for privileged roles) and given a small menu. To sign in by hand, open Keychain Access
+// and view the items of service com.loohar.staging-test; never paste a value into chat.
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { keychainBackend, saveOwner } from "./lib/credential-store.mjs";
 import { base32Decode, generateTotp, totpStep } from "../apps/api/src/services/mfaService.js";
 
 const STAGING_API = "https://loohar-api-staging.onrender.com";
@@ -71,27 +72,8 @@ if (![200, 201].includes(pinSet.status)) fail("Cashier PIN setup", pinSet);
 
 const dir = join(homedir(), ".loohar/staging-accounts");
 mkdirSync(dir, { recursive: true, mode: 0o700 });
-const file = join(dir, `${slug}.txt`);
-writeFileSync(file, [
-  `Loohar STAGING test restaurant owner, created ${new Date().toISOString()}`,
-  "STAGING ONLY. Throwaway data. Never use these anywhere else. Do not paste into chat.",
-  `restaurant:   ${slug}`,
-  `email:        ${email}`,
-  `password:     ${password}`,
-  `mfa secret:  ${secret}`,
-  `cashier pin: ${pin}`,
-  `restaurantId: ${restaurantId}`,
-  "Sign in on the app, then get the current 6-digit code with:",
-  `  node scripts/staging-totp.mjs ${file}`
-].join("\n") + "\n", { mode: 0o600 });
-chmodSync(file, 0o600);
-// The simulator and emulator UI tests read this fixed file. --as-ui-fixture makes this tenant the one they use.
-if (process.argv.includes("--as-ui-fixture")) {
-  const fixture = join(homedir(), ".loohar/pos-demo-staging.txt");
-  writeFileSync(fixture, readFileSync(file, "utf8"), { mode: 0o600 });
-  chmodSync(fixture, 0o600);
-  console.log("Also saved as the UI-test fixture (~/.loohar/pos-demo-staging.txt).");
-}
+const file = join(dir, `${slug}.json`);
+saveOwner(file, keychainBackend(), { run, email, restaurantId, slug, password, mfaSecret: secret, pin });
 console.log(`Created staging restaurant "${slug}" with an owner, two-step sign-in, a cashier PIN and 3 menu items.`);
-console.log(`Credentials saved (private, mode 600): ${file}`);
-console.log(`Open it yourself:  open -e "${file}"`);
+console.log(`Account manifest (no secrets): ${file}`);
+console.log(`Secrets: Keychain service com.loohar.staging-test, items ${run}/owner/password, ${run}/owner/mfa and ${run}/owner/pin`);

@@ -11,7 +11,7 @@
 // `npx cap add ios` regenerates those from a template and would discard a target added there. The
 // Xcode project is generated from project.yml by XcodeGen, so it is a build artifact, not source.
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -73,29 +73,13 @@ const udid = simulatorUdid();
 // TEST_RUNNER_<NAME> build setting silently does nothing here — nothing with that prefix arrives in
 // the runner — and because the tests fall back to a default bundle id, that failure looked like a
 // pass. Asking for an app that is not installed must fail, and now does.
-function generateProject(bundleId, credentials = {}) {
-  run("xcodegen", ["generate"], {
-    cwd: uiTestDir,
-    env: {
-      ...process.env,
-      LOOHAR_APP_BUNDLE_ID: bundleId,
-      LOOHAR_EMAIL: credentials.email || "",
-      LOOHAR_PASSWORD: credentials.password || "",
-      LOOHAR_MFA_SECRET: credentials.secret || "",
-      LOOHAR_POS_PIN: credentials.pin || ""
-    }
-  });
+function generateProject(bundleId) {
+  run("xcodegen", ["generate"], { cwd: uiTestDir, env: { ...process.env, LOOHAR_APP_BUNDLE_ID: bundleId } });
 }
 
-// A signed-in workflow needs a throwaway STAGING tenant. Without one those tests skip; the
-// signed-out tests always run. The file is written by the provisioning helper and never committed.
-const credentialsPath = join(process.env.HOME || "", ".loohar/pos-demo-staging.txt");
-const credentials = (() => {
-  if (!existsSync(credentialsPath)) return {};
-  const read = (label) => (readFileSync(credentialsPath, "utf8").match(new RegExp(`^${label}:\\s*(.+)$`, "m")) || [])[1]?.trim() || "";
-  return { email: read("email"), password: read("password"), secret: read("mfa secret").split(/\s{2,}/)[0], pin: read("cashier pin") };
-})();
-if (!credentials.email) console.log("No staging tenant in ~/.loohar/pos-demo-staging.txt; the signed-in test will skip.");
+// The signed-in test is not fed any account. XcodeGen would write the password, two-step key and PIN into the
+// generated scheme, and XCUITest records typed text in its logs, so there is no safe way to hand them over yet.
+console.log("The signed-in UI test will skip: this harness does not pass account secrets to Xcode.");
 
 const failures = [];
 for (const app of apps) {
@@ -117,7 +101,7 @@ for (const app of apps) {
   const appBundle = join(derivedData, "Build/Products/Debug-iphonesimulator/App.app");
   run("xcrun", ["simctl", "install", udid, appBundle]);
 
-  generateProject(bundleId, credentials);
+  generateProject(bundleId);
   const test = spawnSync("xcodebuild", [
     "test", "-project", "LooharUITests.xcodeproj", "-scheme", "LooharUITests",
     "-destination", `platform=iOS Simulator,id=${udid}`,

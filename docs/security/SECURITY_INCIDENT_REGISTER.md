@@ -56,3 +56,20 @@ Status: **contained and verified; open until criteria 1 and 2 close.**
 - Closure criterion 1 (owner confirmation of the historical sign-ins) remains **open**.
 - Closure criterion 2 (cleanup) remains **open**: no cleanup has run and none is authorised until certification finishes and the owner approves an explicit account-ID allowlist.
 - An API-suite attempt on 2026-12-07 against run id 6f21cf was invalid (accounts not yet created, every sign-in 401). It is excluded from results and caused no data change.
+
+## INC-2026-12-08-01: staging test administrator passwords printed to a session transcript
+
+**Status:** CONTAINED 2026-12-08 20:15:08 UTC. Open until the owner accepts closure.
+**Environment:** staging only. Production not involved.
+
+**What happened.** About 20:09 UTC, while checking the layout of a credential file, a command printed the first 600 characters through a text substitution meant to mask passwords. The substitution expected the password on the same line as the address; the file puts it on the next line, so nothing was masked.
+**Exposed:** passwords of `auto-owner-a` and `auto-owner-b` (run 6f21cf, PLATFORM_OWNER), into the local session transcript. The output ended before the `auto-support` password; an earlier statement that three were exposed was wrong. Two-step keys were not printed. No file in a repository received them.
+**Use after exposure:** one sign-in with `auto-owner-b` by the retest at 20:10:02 (restored a test restaurant). No other activity on these accounts until containment.
+**Containment:** `auto-owner-a`, `auto-owner-b` and `auto-support` disabled through the staging API by an account whose password was not exposed (`auto-auditor`). Verified: all DISABLED, 0 unrevoked sessions. Two support-session rows have no end time; their expiry times are 19:57 and 20:22 UTC and a disabled administrator's support token is refused.
+**Review:** authentication and audit records from 20:07 show only the retest and the containment. Stored session IP addresses differ for almost every session from one machine, so they cannot identify a source (follow-up).
+
+**Why the safeguards failed.** Secrets were stored as plain text in files. The only protection was remembering to mask each command, and the masking pattern was written without knowing the file layout. INC-2026-12-04-01 had already shown that handling rules alone do not hold.
+
+**Fix (branch `loohar-credential-safety-v01`).** The administrator generator and the API suite keep passwords and two-step keys in the macOS Keychain; the file on disk lists addresses and roles only; loaded values print as `[secret]`. `scripts/credential-leak-test.mjs` runs in `npm test`.
+**Follow-up (same branch).** The browser-account, expiry-account and restaurant-owner generators and their consumers now use the Keychain; no script reads or writes a plaintext account, two-step key or access link file. These scripts were checked locally only and have not been run against staging since the change. The signed-in mobile UI test now skips, because its harness cannot pass secrets to Xcode without writing them to disk.
+**Still open.** Existing plaintext files have not been deleted (needs owner approval; see `PLAINTEXT_CREDENTIAL_FILE_CLEANUP_PLAN.md`).

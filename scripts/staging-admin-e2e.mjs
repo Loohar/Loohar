@@ -1,13 +1,14 @@
 // End-to-end security test of the platform administrator controls against the STAGING API only.
 //
-//   node scripts/staging-admin-e2e.mjs --admins <automation admin file> --tenant-a <owner file> --tenant-b <owner file> [--wait-expiry]
+//   node scripts/staging-admin-e2e.mjs --admins <manifest.json> --tenant-a <manifest.json> --tenant-b <manifest.json>
 //
-// Inputs are private mode-600 files made by generate-staging-admin-sql.mjs and provision-staging-accounts.mjs.
+// Inputs are manifests (no secrets) made by generate-staging-admin-sql.mjs and provision-staging-accounts.mjs.
 // Two-step sign-in is never bypassed: the test enrols each automation administrator through the normal API and
-// stores the new key in a private file next to the input (mode 600). Nothing secret is printed.
+// stores the new key in the macOS Keychain. Nothing secret is printed.
 // Every check records the HTTP status and error code it observed. A check is only reported as passed when it was run.
-import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { keychainBackend, loadAccounts, loadOwner, loginBody, secretName } from "./lib/credential-store.mjs";
 import { base32Decode, generateTotp, totpStep } from "../apps/api/src/services/mfaService.js";
 
 const STAGING_API = "https://loohar-api-staging.onrender.com";
@@ -16,8 +17,7 @@ if (arg("api") && arg("api") !== STAGING_API) { console.error("Refusing: staging
 const adminsFile = arg("admins");
 const tenantAFile = arg("tenant-a");
 const tenantBFile = arg("tenant-b");
-if (!adminsFile || !tenantAFile || !tenantBFile) { console.error("usage: --admins <file> --tenant-a <file> --tenant-b <file> [--wait-expiry]"); process.exit(2); }
-const waitExpiry = process.argv.includes("--wait-expiry");
+if (!adminsFile || !tenantAFile || !tenantBFile) { console.error("usage: --admins <file> --tenant-a <file> --tenant-b <file>"); process.exit(2); }
 
 const results = [];
 const check = (id, area, name, ok, evidence) => {
@@ -26,11 +26,12 @@ const check = (id, area, name, ok, evidence) => {
 };
 const skip = (id, area, name, reason) => { results.push({ id, area, name, ok: null, evidence: reason }); console.log(`SKIP ${id} ${name}  [${reason}]`); };
 
+const assertNoPlaceholder = (text) => { if (text.includes("[secret]")) throw new Error("A credential was not revealed before sending."); return text; };
 async function call(method, path, { token, body, headers } = {}) {
   const response = await fetch(`${STAGING_API}${path}`, {
     method,
     headers: { ...(body ? { "content-type": "application/json" } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}), ...(headers || {}) },
-    ...(body ? { body: JSON.stringify(body) } : {})
+    ...(body ? { body: assertNoPlaceholder(JSON.stringify(body)) } : {})
   });
   const text = await response.text();
   let json = {};
@@ -42,26 +43,15 @@ const tok = (r) => r.json.accessToken || r.json.token || "";
 const secretKeys = ["passwordHash", "mfaSecret", "mfaPendingSecret", "temporaryPassword", "tokenHash"];
 const leaksSecrets = (text) => secretKeys.some((key) => text.includes(`"${key}"`));
 
-function parseAdmins(file) {
-  const text = readFileSync(file, "utf8");
-  const out = {};
-  for (const block of text.split(/\n(?=auto-)/)) {
-    const label = (block.match(/^(auto-[a-z-]+)/) || [])[1];
-    const email = (block.match(/email:\s*(\S+)/) || [])[1];
-    const password = (block.match(/password:\s*(\S+)/) || [])[1];
-    if (label && email && password) out[label.replace("auto-", "")] = { email, password };
-  }
-  return out;
-}
-function parseOwner(file) {
-  const text = readFileSync(file, "utf8");
-  const get = (key) => (text.match(new RegExp(`^${key}:\\s+(\\S+)`, "m")) || [])[1];
-  return { email: get("email"), password: get("password"), secret: get("mfa secret"), restaurantId: get("restaurantId") };
-}
-const mfaFile = join(dirname(adminsFile), `${adminsFile.split("/").pop().replace(".txt", "")}-mfa.txt`);
+// Administrator passwords and new two-step keys stay in the Keychain; nothing secret is written to disk.
+const store = keychainBackend();
+const { run, accounts: admins } = loadAccounts(adminsFile, store);
 const mfaKeys = {};
-if (existsSync(mfaFile)) for (const line of readFileSync(mfaFile, "utf8").split("\n")) { const [k, v] = line.split(/\s+/); if (k && v) mfaKeys[k] = v; }
-function saveKeys() { writeFileSync(mfaFile, Object.entries(mfaKeys).map(([k, v]) => `${k} ${v}`).join("\n") + "\n", { mode: 0o600 }); chmodSync(mfaFile, 0o600); }
+for (const label of Object.keys(admins)) {
+  const key = store.get(secretName(run, admins[label].label, "mfa"));
+  if (key) mfaKeys[label] = key.reveal();
+}
+function saveKeys() { for (const [label, value] of Object.entries(mfaKeys)) store.set(secretName(run, admins[label].label, "mfa"), value); }
 const codeAt = (secret, offset = 0) => generateTotp(base32Decode(secret), totpStep() + offset);
 let lastStepUsed = new Map();
 async function freshCode(label) {
@@ -75,16 +65,16 @@ async function freshCode(label) {
   throw new Error("no fresh step");
 }
 
-const admins = parseAdmins(adminsFile);
-const tenantA = parseOwner(tenantAFile);
-const tenantB = parseOwner(tenantBFile);
+const tenantA = loadOwner(tenantAFile, store);
+const tenantB = loadOwner(tenantBFile, store);
 const labels = ["owner-a", "owner-b", "support", "auditor", "short"];
 for (const label of labels) if (!admins[label]) { console.error(`Missing ${label} in the admin file.`); process.exit(2); }
 
 // ---------- 1. Mandatory two-step enrolment and enforcement ----------
 const sessions = {};
 async function signIn(label) {
-  const { email, password } = admins[label];
+  const { email } = admins[label];
+  const password = admins[label].password.reveal();
   const login = await call("POST", "/api/auth/login", { body: { email, password } });
   if (login.json.mfaRequired) {
     const verify = await call("POST", "/api/auth/mfa/verify", { body: { mfaToken: login.json.mfaToken, code: await freshCode(label) } });
@@ -94,7 +84,8 @@ async function signIn(label) {
 }
 for (const label of labels) {
   if (mfaKeys[label]) continue;
-  const { email, password } = admins[label];
+  const { email } = admins[label];
+  const password = admins[label].password.reveal();
   const login = await call("POST", "/api/auth/login", { body: { email, password } });
   const limited = tok(login);
   check(`MFA-01-${label}`, "mfa", `${label}: first sign-in does not grant a full session (enrolment required)`, login.status === 200 && Boolean(limited) && !login.json.mfaRequired, `status ${login.status}`);
@@ -112,7 +103,8 @@ for (const label of labels) {
 
 // Challenge path for owner-a: invalid, reused and stale codes.
 {
-  const { email, password } = admins["owner-a"];
+  const { email } = admins["owner-a"];
+  const password = admins["owner-a"].password.reveal();
   const first = await call("POST", "/api/auth/login", { body: { email, password } });
   check("MFA-05", "mfa", "enrolled administrator receives a two-step challenge, not a session", first.json.mfaRequired === true && !tok(first), `mfaRequired ${first.json.mfaRequired}`);
   const bad = await call("POST", "/api/auth/mfa/verify", { body: { mfaToken: first.json.mfaToken, code: "123456" } });
@@ -180,8 +172,15 @@ check("AUDIT-01", "audit", "audit log responses never contain password hashes or
 
 // ---------- 3. Step-up and two-person approval ----------
 const noStepUp = await A("owner-a", "PATCH", `/restaurants/${tenantB.restaurantId}/status`, { status: "SUSPENDED" });
-const stale = noStepUp.code;
-check("STEP-01", "approval", "a sensitive action is refused without recent two-step confirmation (or the session is still fresh from sign-in)", [403].includes(noStepUp.status) ? stale === "ADMIN_STEP_UP_REQUIRED" : true, `status ${noStepUp.status} code ${stale}`);
+if (noStepUp.status === 200) {
+  // The sign-in was still fresh, so the platform allowed the change. That proves nothing about step-up,
+  // and the restaurant must be put back before later checks use it.
+  skip("STEP-01", "approval", "a sensitive action is refused without recent two-step confirmation", "session still fresh from sign-in; not verified");
+  const restored = await A("owner-a", "PATCH", `/restaurants/${tenantB.restaurantId}/status`, { status: "ACTIVE" });
+  check("STEP-01-restore", "approval", "restaurant B is restored after the step-up probe", restored.status === 200, `status ${restored.status} code ${restored.code}`);
+} else {
+  check("STEP-01", "approval", "a sensitive action is refused without recent two-step confirmation", noStepUp.status === 403 && noStepUp.code === "ADMIN_STEP_UP_REQUIRED", `status ${noStepUp.status} code ${noStepUp.code}`);
+}
 const badStep = await A("owner-a", "POST", "/step-up", { code: "000000" });
 check("STEP-02", "approval", "step-up with a wrong code is refused", badStep.status >= 400, `status ${badStep.status}`);
 const targetUserForApproval = idOf(meAuditor);
@@ -215,13 +214,13 @@ check("APPR-12", "approval", "no account was created by the refused attempts", c
 
 // ---------- 4. Support sessions ----------
 const ownerA = await (async () => {
-  const login = await call("POST", "/api/auth/login", { body: { email: tenantA.email, password: tenantA.password } });
-  const verify = await call("POST", "/api/auth/mfa/verify", { body: { mfaToken: login.json.mfaToken, code: generateTotp(base32Decode(tenantA.secret), totpStep()) } });
+  const login = await call("POST", "/api/auth/login", { body: loginBody(tenantA) });
+  const verify = await call("POST", "/api/auth/mfa/verify", { body: { mfaToken: login.json.mfaToken, code: generateTotp(base32Decode(tenantA.secret.reveal()), totpStep()) } });
   return tok(verify);
 })();
 const ownerB = await (async () => {
-  const login = await call("POST", "/api/auth/login", { body: { email: tenantB.email, password: tenantB.password } });
-  const verify = await call("POST", "/api/auth/mfa/verify", { body: { mfaToken: login.json.mfaToken, code: generateTotp(base32Decode(tenantB.secret), totpStep()) } });
+  const login = await call("POST", "/api/auth/login", { body: loginBody(tenantB) });
+  const verify = await call("POST", "/api/auth/mfa/verify", { body: { mfaToken: login.json.mfaToken, code: generateTotp(base32Decode(tenantB.secret.reveal()), totpStep()) } });
   return tok(verify);
 })();
 check("SUP-00", "support", "two staging restaurants are available with signed-in owners", Boolean(ownerA) && Boolean(ownerB), `owners ${Boolean(ownerA)} ${Boolean(ownerB)}`);
@@ -287,42 +286,31 @@ const afterDisable = await call("GET", "/api/auth/me", { token: t3 });
 check("SUP-25", "support", "the open support session is revoked immediately when its administrator is disabled", afterDisable.status === 401 || afterDisable.status === 403, `status ${afterDisable.status} code ${afterDisable.code}`);
 const supportOldToken = await call("GET", "/api/admin/me/permissions", { token: sessions["support"] });
 check("SUP-26", "support", "the disabled administrator's own token also stops", [401, 403].includes(supportOldToken.status), `status ${supportOldToken.status} code ${supportOldToken.code}`);
-const supportLogin = await call("POST", "/api/auth/login", { body: { email: admins.support.email, password: admins.support.password } });
+const supportLogin = await call("POST", "/api/auth/login", { body: { email: admins.support.email, password: admins.support.password.reveal() } });
 check("SUP-27", "support", "the disabled administrator cannot sign in", supportLogin.status === 403, `status ${supportLogin.status} code ${supportLogin.code}`);
 
 // Natural expiry: a 5-minute session.
 const open4 = await A("owner-a", "POST", `/restaurants/${tenantA.restaurantId}/support-sessions`, { reason: "Staging test of natural session expiry", durationMinutes: 5 });
 const t4 = open4.json.accessToken;
 check("SUP-28", "support", "owner-a opens a 5 minute session for the expiry test", open4.status === 201, `status ${open4.status}`);
-if (waitExpiry && t4) {
+if (t4) {
   console.log("Waiting for the 5 minute support session to expire...");
   await sleep(5 * 60_000 + 15_000);
   const expired = await call("GET", "/api/auth/me", { token: t4 });
   check("SUP-29", "support", "the support session token stops working at its expiry time", expired.status === 401, `status ${expired.status} code ${expired.code}`);
-} else skip("SUP-29", "support", "natural expiry of a support session", "run with --wait-expiry");
+} else skip("SUP-29", "support", "natural expiry of a support session", "no session was opened");
 
 // ---------- 5. Temporary account expiry and token invalidation ----------
 const shortInfo = await call("GET", "/api/admin/me/permissions", { token: sessions["short"] });
 check("EXP-01", "expiry", "the short-lived account works before its expiry", shortInfo.status === 200, `status ${shortInfo.status}`);
-if (waitExpiry) {
-  const startedWaiting = Date.now();
-  // wait until the 45 minute account has expired (generated at run time; wait for as long as needed up to 50 minutes since SQL was run)
-  for (let i = 0; i < 200; i += 1) {
-    const probe = await call("GET", "/api/admin/me/permissions", { token: sessions["short"] });
-    if (probe.status !== 200) {
-      check("EXP-02", "expiry", "a token issued before the expiry stops working once the account expires", [401, 403].includes(probe.status), `status ${probe.status} code ${probe.code} after ${Math.round((Date.now() - startedWaiting) / 60000)} min wait`);
-      break;
-    }
-    await sleep(15_000);
-  }
-  const signInExpired = await call("POST", "/api/auth/login", { body: { email: admins.short.email, password: admins.short.password } });
-  check("EXP-03", "expiry", "an expired account cannot sign in", signInExpired.status === 403, `status ${signInExpired.status} code ${signInExpired.code}`);
-} else {
-  skip("EXP-02", "expiry", "token invalidation at account expiry", "run with --wait-expiry");
-  skip("EXP-03", "expiry", "sign-in refused after account expiry", "run with --wait-expiry");
-}
+// Expiry needs the account's real expiry time. Waiting for the first refusal is not enough: the access
+// token can end sooner and the checks would then run against an account that has not expired.
+skip("EXP-02", "expiry", "token invalidation at account expiry", "run scripts/staging-expiry-boundary-e2e.mjs with fresh accounts");
+skip("EXP-03", "expiry", "sign-in refused after account expiry", "run scripts/staging-expiry-boundary-e2e.mjs with fresh accounts");
 
 // ---------- 6. Audit integrity ----------
+const relogin = await signIn("owner-b");
+sessions["owner-b"] = tok(relogin.session);
 const logs = await A("owner-b", "GET", "/audit-logs");
 const actions = new Set((logs.json.auditLogs || []).map((l) => l.action));
 for (const action of ["admin.step_up", "admin.approval.requested", "admin.approval.approved", "admin.role.changed"]) {

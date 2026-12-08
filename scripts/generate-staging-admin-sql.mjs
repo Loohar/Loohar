@@ -1,12 +1,14 @@
 // Generates SQL that creates short-lived STAGING platform administrators for automated security tests, and a
-// private credentials file (mode 600, outside the repository). The SQL holds only bcrypt hashes. Nothing secret is printed.
+// manifest with addresses and roles only. Passwords go to the macOS Keychain; the SQL holds only bcrypt hashes.
+// --dry-store skips the Keychain (tests).
 //   node scripts/generate-staging-admin-sql.mjs [--hours 48] [--out <dir>]
 // Run the SQL in the STAGING Supabase SQL editor only. It refuses to run elsewhere (see the guard in the SQL).
 import bcrypt from "bcrypt";
 import crypto from "node:crypto";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { keychainBackend, secretName, writeManifest } from "./lib/credential-store.mjs";
 
 const flag = (name, fallback) => { const i = process.argv.indexOf(`--${name}`); return i >= 0 ? process.argv[i + 1] : fallback; };
 const hours = Math.min(Math.max(Number(flag("hours", 48)) || 48, 1), 168);
@@ -36,7 +38,8 @@ begin
   end if;
 end $$;
 `;
-let creds = `Loohar STAGING automation administrators, created ${new Date().toISOString()} (run ${run}). STAGING ONLY. Do not paste into chat.\n`;
+const store = process.argv.includes("--dry-store") ? { set() {} } : keychainBackend();
+const manifest = [];
 for (const a of accounts) {
   const email = `staging-auto-${a.label.replace("auto-", "")}-${run}@example.test`;
   const password = `Lh!${crypto.randomBytes(14).toString("base64url")}9z`;
@@ -53,7 +56,8 @@ select 'audprov' || substr(md5(created.id), 1, 16), 'admin.provisioned.staging',
        jsonb_build_object('environment','staging','purpose','automated tests','adminRole', created."adminRole", 'expiresInMinutes', ${a.minutes}), now()
 from created;
 `;
-  creds += `\n${a.label} (${a.role})\n  email: ${email}\n  password: ${password}\n`;
+  store.set(secretName(run, a.label, "password"), password);
+  manifest.push({ label: a.label, email, role: a.role, id });
 }
 sql += `commit;
 select regexp_replace(email, '-[0-9a-f]{6}@', '-xxxx@') as account, "adminRole", status, "accessExpiresAt" from "User" where email like 'staging-auto-%-${run}@example.test' order by email;
@@ -63,7 +67,6 @@ const sqlFile = join(outDir, "STAGING_AUTOMATION_ADMINS.sql");
 writeFileSync(sqlFile, sql);
 const dir = join(homedir(), ".loohar/staging-accounts");
 mkdirSync(dir, { recursive: true, mode: 0o700 });
-const credFile = join(dir, `staging-auto-admins-${run}.txt`);
-writeFileSync(credFile, creds, { mode: 0o600 });
-chmodSync(credFile, 0o600);
-console.log(`SQL: ${sqlFile}\nCredentials (private, mode 600): ${credFile}\nRun id: ${run}`);
+const credFile = join(dir, `staging-auto-admins-${run}.json`);
+writeManifest(credFile, { run, accounts: manifest });
+console.log(`SQL: ${sqlFile}\nAccount list (no secrets): ${credFile}\nPasswords: macOS Keychain\nRun id: ${run}`);

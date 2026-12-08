@@ -1,18 +1,18 @@
 // Follow-up staging checks run with fresh sessions: restore a suspended test restaurant, repeat its owner sign-in and
 // isolation checks, and verify audit records and field selection. Staging API only; nothing secret is printed.
-//   node scripts/staging-followup-e2e.mjs --admins <automation admin file> --tenant-a <file> --tenant-b <file>
-import { readFileSync, writeFileSync } from "node:fs";
+//   node scripts/staging-followup-e2e.mjs --admins <manifest.json> --tenant-a <manifest.json> --tenant-b <manifest.json>
+import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { base32Decode, generateTotp, totpStep } from "../apps/api/src/services/mfaService.js";
+import { loadOwner, loginBody, openAccounts } from "./lib/credential-store.mjs";
 
 const API = "https://loohar-api-staging.onrender.com";
 const arg = (n) => { const i = process.argv.indexOf(`--${n}`); return i >= 0 ? process.argv[i + 1] : ""; };
 const adminsFile = arg("admins");
-const keysFile = join(dirname(adminsFile), `${adminsFile.split("/").pop().replace(".txt", "")}-mfa.txt`);
-const keys = Object.fromEntries(readFileSync(keysFile, "utf8").split("\n").filter(Boolean).map((l) => l.split(/\s+/)));
-const adminText = readFileSync(adminsFile, "utf8");
-const adminCred = (label) => ({ email: (adminText.match(new RegExp(`auto-${label} [^\\n]*\\n\\s+email:\\s*(\\S+)`)) || [])[1], password: (adminText.match(new RegExp(`auto-${label} [^\\n]*\\n\\s+email:\\s*\\S+\\n\\s+password:\\s*(\\S+)`)) || [])[1] });
-const owner = (file) => { const t = readFileSync(file, "utf8"); const g = (k) => (t.match(new RegExp(`^${k}:\\s+(\\S+)`, "m")) || [])[1]; return { email: g("email"), password: g("password"), secret: g("mfa secret"), id: g("restaurantId") }; };
+const admins = openAccounts(adminsFile);
+const keys = Object.fromEntries(Object.entries(admins.accounts).map(([label, account]) => [label, admins.mfa(account)]));
+const adminCred = (label) => admins.accounts[label];
+const owner = (file) => { const o = loadOwner(file); return { email: o.email, password: o.password, secret: o.secret, id: o.restaurantId }; };
 const A = owner(arg("tenant-a"));
 const B = owner(arg("tenant-b"));
 const results = [];
@@ -25,11 +25,11 @@ async function call(method, path, { token, body } = {}) {
 }
 const lastStep = new Map();
 async function code(secret) {
-  for (let i = 0; i < 70; i += 1) { const s = totpStep(); if (lastStep.get(secret) !== s) { lastStep.set(secret, s); return generateTotp(base32Decode(secret), s); } await sleep(1000); }
+  for (let i = 0; i < 70; i += 1) { const s = totpStep(); if (lastStep.get(secret) !== s) { lastStep.set(secret, s); return generateTotp(base32Decode(secret.reveal()), s); } await sleep(1000); }
   throw new Error("no step");
 }
 async function signIn(email, password, secret) {
-  const l = await call("POST", "/api/auth/login", { body: { email, password } });
+  const l = await call("POST", "/api/auth/login", { body: loginBody({ email, password }) });
   if (!l.json.mfaToken) return { status: l.status, code: l.code, token: l.json.accessToken };
   const v = await call("POST", "/api/auth/mfa/verify", { body: { mfaToken: l.json.mfaToken, code: await code(secret) } });
   return { status: v.status, code: v.code, token: v.json.accessToken, refresh: v.json.refreshToken };

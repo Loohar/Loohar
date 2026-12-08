@@ -1,38 +1,34 @@
 // Loohar Super Admin browser certification against the hosted STAGING site only (https://staging.loohar.com).
-//   node scripts/browser-cert/staging-admin-browser-cert.mjs --owners <staging-auto-admins-RUN.txt> --browser <staging-browser-RUN.txt> \
-//        --tenant-a <owner file> --tenant-b <owner file> [--out <evidence dir>] [--share-file <private file with the Vercel access link>]
+//   node scripts/browser-cert/staging-admin-browser-cert.mjs --owners <staging-auto-admins-RUN.json> --browser <staging-browser-RUN.json> \
+//        --tenant-a <owner manifest.json> --tenant-b <owner manifest.json> [--out <evidence dir>]
+// The Vercel access link comes from the Keychain (scripts/store-staging-share-link.mjs).
 // Statuses: PASS (control verified), FAIL (control or screen missing or wrong), SKIP (deliberately not run), UNVERIFIED (could not be verified here).
 // Reusable for future releases. Sanitized evidence only: no credentials, two-step keys, tokens, or the access link are written anywhere.
-import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright";
-import { API, WEB, VIEWPORTS, Recorder, apiCall, arg, bodyText, codeNow, freshCode, openSession, readBlocks, readKeys, readOwner, saveKeys, shot, signInThroughUi, sleep } from "./lib.mjs";
+import { API, WEB, VIEWPORTS, Recorder, apiCall, arg, bodyText, codeNow, fillSecret, freshCode, openSession, shot, signInThroughUi, sleep } from "./lib.mjs";
+import { Secret, loadOwner, loginBody, openAccounts, readShareLink } from "../lib/credential-store.mjs";
 
-const dir = `${homedir()}/.loohar/staging-accounts`;
-const share = readFileSync(arg("share-file", `${dir}/vercel-share-link.txt`), "utf8").trim();
+const share = readShareLink();
 const ownersFile = arg("owners"), browserFile = arg("browser"), tenantAFile = arg("tenant-a"), tenantBFile = arg("tenant-b");
 if (!ownersFile || !browserFile || !tenantAFile || !tenantBFile) { console.error("usage: --owners F --browser F --tenant-a F --tenant-b F"); process.exit(2); }
 const rec = new Recorder(arg("out", `${homedir()}/Documents/Loohar/Evidence/super-admin-certification-2026-12-03/browser`));
 
-const owners = readBlocks(ownersFile, "auto-");
-const ownerKeys = readKeys(ownersFile.replace(".txt", "-mfa.txt"));
-const browserAccts = readBlocks(browserFile, "auto-");
-const browserKeyFile = browserFile.replace(".txt", "-mfa.txt");
-const browserKeys = readKeys(browserKeyFile);
-const tenantA = readOwner(tenantAFile), tenantB = readOwner(tenantBFile);
-const A = { owner: owners["auto-owner-a"], owner2: owners["auto-owner-b"], support: browserAccts["auto-browser-support"], auditor: browserAccts["auto-browser-auditor"] };
-const K = { owner: ownerKeys["owner-a"], owner2: ownerKeys["owner-b"], support: browserKeys["support"], auditor: browserKeys["auditor"] };
+const ownerSet = openAccounts(ownersFile), browserSet = openAccounts(browserFile);
+const owners = ownerSet.accounts, browserAccts = browserSet.accounts;
+const tenantA = loadOwner(tenantAFile), tenantB = loadOwner(tenantBFile);
+const A = { owner: owners["owner-a"], owner2: owners["owner-b"], support: browserAccts["browser-support"], auditor: browserAccts["browser-auditor"] };
+const K = { owner: ownerSet.mfa(A.owner), owner2: ownerSet.mfa(A.owner2), support: browserSet.mfa(A.support), auditor: browserSet.mfa(A.auditor) };
 // The browser auditor is single use: BR-04a needs it unenrolled and BR-18b disables it. A rerun passes --stable-auditor to use the
 // separate, still-active automation auditor for everything else, and records BR-04a and BR-18b as skipped (their valid result is in the run that consumed it).
 const sacrificial = { acct: A.auditor, key: K.auditor };
 const stable = process.argv.includes("--stable-auditor");
-if (stable) { A.auditor = owners["auto-auditor"]; K.auditor = ownerKeys["auditor"]; }
+if (stable) { A.auditor = owners.auditor; K.auditor = ownerSet.mfa(A.auditor); }
 for (const [k, v] of Object.entries(A)) if (!v) { console.error(`missing account: ${k}`); process.exit(2); }
 
-// Fresh owner accounts are unenrolled: enrol them through the normal API (never bypassed) and keep the keys in a private file.
-const ownerKeyFile = ownersFile.replace(".txt", "-mfa.txt");
-for (const [k, label] of [["owner", "owner-a"], ["owner2", "owner-b"]]) if (!K[k]) K[k] = await enrolViaApi(A[k], label, ownerKeys, ownerKeyFile);
+// Fresh owner accounts are unenrolled: enrol them through the normal API (never bypassed) and keep the keys in the Keychain.
+for (const [k, label] of [["owner", "owner-a"], ["owner2", "owner-b"]]) if (!K[k]) K[k] = await enrolViaApi(A[k], label, ownerSet);
 const browser = await chromium.launch({ channel: "chrome" });
 const sessions = [];
 const open = async (label, viewport) => { const s = await openSession(browser, { share, viewport, label }); sessions.push(s); return s; };
@@ -47,17 +43,17 @@ const guarded = async (id, name, fn) => {
 const adminApi = (token, method, path, body) => apiCall(method, `/api/admin${path}`, { token, body });
 const stepUp = async (token, label, secret) => (await adminApi(token, "POST", "/step-up", { code: await freshCode(label, secret) })).status === 200;
 
-async function enrolViaApi(account, label, store = browserKeys, storeFile = browserKeyFile) {
-  const login = await apiCall("POST", "/api/auth/login", { body: account });
+async function enrolViaApi(account, label, set = browserSet) {
+  const login = await apiCall("POST", "/api/auth/login", { body: loginBody(account) });
   const limited = login.json.accessToken || login.json.token;
   if (!limited) throw new Error(`cannot sign in ${label}: ${login.status} ${login.code}`);
   const start = await apiCall("POST", "/api/auth/mfa/enroll/start", { token: limited, body: {} });
   const secret = start.json.enrollment?.secret;
-  const done = await apiCall("POST", "/api/auth/mfa/enroll/confirm", { token: limited, body: { code: codeNow(secret), currentPassword: account.password } });
+  const done = await apiCall("POST", "/api/auth/mfa/enroll/confirm", { token: limited, body: { code: codeNow(secret), currentPassword: account.password.reveal() } });
   if (done.status !== 200) throw new Error(`enrolment failed ${label}: ${done.status}`);
-  store[label] = secret; saveKeys(storeFile, store);
+  set.saveMfa(account, secret);
   await sleep(31000); // the enrolment used this time window's code; the sign-in must not reuse it (replay protection refuses that, correctly)
-  return secret;
+  return new Secret(secret);
 }
 
 // ---- BR-01 Vercel protection
@@ -78,8 +74,8 @@ else await guarded("BR-04a", "an administrator without two-step cannot reach the
   // The enrolment screen shows a secret, so no screenshot is taken here.
 });
 if (!K.support) K.support = await enrolViaApi(A.support, "support");
-// The stable (non-single-use) auditor keeps its key in the owners key file, so reruns never try to enrol an already enrolled account.
-if (!K.auditor) K.auditor = stable ? await enrolViaApi(A.auditor, "auditor", ownerKeys, ownerKeyFile) : await enrolViaApi(A.auditor, "auditor");
+// The stable (non-single-use) auditor keeps its key under the owners run, so reruns never try to enrol an already enrolled account.
+if (!K.auditor) K.auditor = stable ? await enrolViaApi(A.auditor, "auditor", ownerSet) : await enrolViaApi(A.auditor, "auditor");
 
 // ---- Sessions through the real UI
 const ui = {};
@@ -91,7 +87,7 @@ const signedInAt = Date.now();
 await guarded("BR-04b", "wrong two-step code is refused on screen, correct code signs in", async () => {
   const s = await open("mfa-wrong");
   await s.page.goto(`${WEB}/login`, { waitUntil: "domcontentloaded" });
-  await s.page.locator("input[name=email]").fill(A.owner2.email); await s.page.locator("input[name=password]").fill(A.owner2.password);
+  await s.page.locator("input[name=email]").fill(A.owner2.email); await fillSecret(s.page.locator("input[name=password]"), A.owner2.password);
   await s.page.getByRole("button", { name: /^login$/i }).click();
   const code = s.page.locator("input[name=one-time-code]"); await code.waitFor();
   await code.fill("000000"); await s.page.getByRole("button", { name: /verify and continue/i }).click(); await s.page.waitForTimeout(2500);
@@ -172,7 +168,7 @@ await guarded("BR-07", "an owner suspends and reactivates a restaurant from the 
   const page = ui.owner.page; await page.goto(`${WEB}/admin`, { waitUntil: "domcontentloaded" }); await page.waitForTimeout(3000);
   await rowAction(page, nameB, /^Suspend/); await page.waitForTimeout(3000);
   const afterSuspend = await statusOf(tenantB.restaurantId);
-  const ownerLogin = await apiCall("POST", "/api/auth/login", { body: { email: tenantB.email, password: tenantB.password } });
+  const ownerLogin = await apiCall("POST", "/api/auth/login", { body: loginBody(tenantB) });
   let refused = ownerLogin.status === 403;
   if (ownerLogin.json.mfaToken) { const v = await apiCall("POST", "/api/auth/mfa/verify", { body: { mfaToken: ownerLogin.json.mfaToken, code: await freshCode("tenant-b", tenantB.secret) } }); refused = v.status === 403 || (v.status === 200 && false); }
   await page.goto(`${WEB}/admin`, { waitUntil: "domcontentloaded" }); await page.waitForTimeout(3000);
@@ -390,14 +386,14 @@ else await guarded("BR-18b", "revoking an administrator ends their open browser 
   const token = s.token; const apiAfter = (await adminApi(token, "GET", "/me/permissions")).status;
   await s.page.goto(`${WEB}/admin`, { waitUntil: "domcontentloaded" }); await s.page.waitForTimeout(3500);
   const after = /FOOD BUSINESSES/.test(await bodyText(s.page));
-  const relogin = await apiCall("POST", "/api/auth/login", { body: A.auditor });
+  const relogin = await apiCall("POST", "/api/auth/login", { body: loginBody(A.auditor) });
   rec.check("BR-18b", "revoking an administrator ends their open browser session", r.stage === "signed-in" && before && stepped && disable.status === 200 && [401, 403].includes(apiAfter) && !after && relogin.status === 403, `signed in ${before}; owner step-up ${stepped}; disable ${disable.status}; their token then ${apiAfter}; screen still shows admin data ${after}; new sign-in ${relogin.status}`);
 });
 const expiryFile = arg("expiry-file"), expiryAt = arg("expiry-at");
-if (!expiryFile || !expiryAt) rec.unverified("BR-18c", "access-token expiry (15 minutes) and administrator account expiry observed in the browser", "not run: needs --expiry-file and --expiry-at (see STAGING_EXPIRY_ACCOUNTS.sql, account exp-ui)");
+if (!expiryFile || !expiryAt) rec.unverified("BR-18c", "access-token expiry (15 minutes) and administrator account expiry observed in the browser", "not run: needs --expiry-file and --expiry-at (see generate-staging-expiry-sql.mjs --accounts exp-ui=35)");
 else await guarded("BR-18c", "access-token expiry (15 minutes) and administrator account expiry observed in the browser", async () => {
-  const acct = readBlocks(expiryFile, "exp-")["exp-ui"]; if (!acct) throw new Error("exp-ui account missing");
-  const secret = await (async () => { const login = await apiCall("POST", "/api/auth/login", { body: acct }); const limited = login.json.accessToken || login.json.token; const st = await apiCall("POST", "/api/auth/mfa/enroll/start", { token: limited, body: {} }); const sec = st.json.enrollment?.secret; const done = await apiCall("POST", "/api/auth/mfa/enroll/confirm", { token: limited, body: { code: codeNow(sec), currentPassword: acct.password } }); if (done.status !== 200) throw new Error(`enrolment ${done.status}`); return sec; })();
+  const acct = openAccounts(expiryFile).accounts["exp-ui"]; if (!acct) throw new Error("exp-ui account missing");
+  const secret = await (async () => { const login = await apiCall("POST", "/api/auth/login", { body: loginBody(acct) }); const limited = login.json.accessToken || login.json.token; const st = await apiCall("POST", "/api/auth/mfa/enroll/start", { token: limited, body: {} }); const sec = st.json.enrollment?.secret; const done = await apiCall("POST", "/api/auth/mfa/enroll/confirm", { token: limited, body: { code: codeNow(sec), currentPassword: acct.password.reveal() } }); if (done.status !== 200) throw new Error(`enrolment ${done.status}`); return sec; })();
   const s = await open("expiry"); const r = await signInThroughUi(s, { ...acct, label: "exp-ui", secret });
   const signedAtMs = Date.now(); const firstToken = s.token; const expiresMs = new Date(expiryAt.endsWith("Z") ? expiryAt : `${expiryAt}Z`).getTime();
   const showsAdmin = async () => /Loohar Admin Center|FOOD BUSINESSES/.test(await bodyText(s.page));
@@ -414,7 +410,7 @@ else await guarded("BR-18c", "access-token expiry (15 minutes) and administrator
   await s.page.goto(`${WEB}/admin`, { waitUntil: "domcontentloaded" }).catch(() => {}); await s.page.waitForTimeout(4000);
   const afterApi = (await apiCall("GET", "/api/admin/me/permissions", { token: s.token || liveToken })).status;
   const afterUi = await showsAdmin();
-  const relogin = await apiCall("POST", "/api/auth/login", { body: acct });
+  const relogin = await apiCall("POST", "/api/auth/login", { body: loginBody(acct) });
   rec.check("BR-18c", "access-token expiry (15 minutes) and administrator account expiry observed in the browser", start && oldTokenStatus === 401 && stillWorks && rotated && liveStatus === 200 && [401, 403].includes(afterApi) && !afterUi && relogin.status === 403, `signed in ${start}; after 16.5 min the original access token is refused (${oldTokenStatus}) yet the screen still works through a silent refresh (${stillWorks}, new token ${rotated}, valid ${liveStatus}); after account expiry the API refuses (${afterApi}), the screen no longer shows admin data (${!afterUi}) and sign-in is refused (${relogin.status})`);
 });
 
