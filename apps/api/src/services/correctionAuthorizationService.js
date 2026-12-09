@@ -136,11 +136,27 @@ export async function approveCorrectionWithManagerPin({ restaurantId, requester,
   if (staff.userId === requester.id) throw httpError("You cannot approve your own correction.", 403, { code: "CORRECTION_SELF_APPROVAL_DENIED" });
   if (!CASHIER_KINDS.includes(kind) || !Number.isSafeInteger(amountCents) || amountCents <= 0) throw httpError("Choose a void or refund and an amount in whole cents.", 400, { code: "CORRECTION_AMOUNT_INVALID" });
   const order = await prisma.order.findFirst({ where: { id: String(orderId || ""), restaurantId, locationId: device?.locationId || null }, include: { restaurantOrderPayment: true } });
-  const payment = order?.restaurantOrderPayment;
-  if (!payment) throw httpError("Order not found for this register location.", 404, { code: "CORRECTION_PAYMENT_NOT_FOUND" });
-  if (!(payment.provider === "MANUAL" && payment.quoteJson?.source === "POS_CASH")) throw httpError("Only a cash sale can be returned in cash.", 409, { code: "POS_CASH_REFUND_NOT_CASH_SALE" });
-  const prior = await refundedCents(prisma, payment.id);
-  if (prior + amountCents > payment.totalCents) throw httpError("That is more than is left on this sale.", 409, { code: "POS_CASH_REFUND_EXCEEDS_BALANCE" });
+  if (!order) throw httpError("Order not found for this register location.", 404, { code: "CORRECTION_PAYMENT_NOT_FOUND" });
+  const payment = order.restaurantOrderPayment;
+  let request;
+  let prior = 0;
+  if (!payment) {
+    // A submitted order nobody has paid: only a void, for the whole order, binds to the order itself.
+    if (kind !== "VOID") throw httpError("This order has no payment to refund.", 409, { code: "CORRECTION_PAYMENT_NOT_FOUND" });
+    if (!UNPAID_VOIDABLE_STATUSES.includes(order.status)) throw httpError("This order can no longer be voided.", 409, { code: "ORDER_VOID_NOT_ALLOWED" });
+    if (amountCents !== order.totalCents) throw httpError("A void covers the whole order.", 409, { code: "CORRECTION_AMOUNT_INVALID" });
+    request = { kind, orderPaymentId: null, orderId: order.id, amountCents };
+  } else {
+    const cashSale = payment.provider === "MANUAL" && payment.quoteJson?.source === "POS_CASH";
+    const cardSale = payment.provider === "STRIPE_CONNECT" && Boolean(payment.providerPaymentIntentId);
+    if (!cashSale && !cardSale) throw httpError("Only a cash or card sale can be returned here.", 409, { code: "POS_CASH_REFUND_NOT_CASH_SALE" });
+    // A card sale is returned to the card as a refund; there is no separate card void.
+    if (cardSale && kind === "VOID") throw httpError("Refund a card sale instead of voiding it.", 409, { code: "CORRECTION_KIND_INVALID" });
+    if (!["PAID", "PARTIALLY_REFUNDED"].includes(payment.status)) throw httpError("This sale has nothing left to refund.", 409, { code: "POS_CASH_REFUND_NOT_REFUNDABLE" });
+    prior = await refundedCents(prisma, payment.id);
+    if (prior + amountCents > payment.totalCents) throw httpError("That is more than is left on this sale.", 409, { code: "POS_CASH_REFUND_EXCEEDS_BALANCE" });
+    request = { kind, orderPaymentId: payment.id, orderId: order.id, amountCents };
+  }
   if (requester.role === "CASHIER" && prior + amountCents > (await loadPolicy(prisma, restaurantId)).cashierWithManagerLimitCents) {
     throw httpError("This is above the cashier limit for this payment. A manager must carry it out.", 403, { code: "CORRECTION_ABOVE_CASHIER_LIMIT" });
   }
@@ -152,10 +168,12 @@ export async function approveCorrectionWithManagerPin({ restaurantId, requester,
     throw error;
   }
   const approver = { id: staff.user.id, role: staff.user.role, restaurantId };
-  return createApproval({ restaurantId, approver, requestedByUserId: requester.id, deviceId: device?.id || null, note, ttlMs: PIN_APPROVAL_TTL_MS, request: { kind, orderPaymentId: payment.id, orderId: order.id, amountCents } });
+  return createApproval({ restaurantId, approver, requestedByUserId: requester.id, deviceId: device?.id || null, note, ttlMs: PIN_APPROVAL_TTL_MS, request });
 }
 
 export const PIN_APPROVAL_TTL_MS = 5 * 60_000;
+// A submitted order can be voided before it is ready for pickup or handed over; later states are final or in the customer's hands.
+export const UNPAID_VOIDABLE_STATUSES = Object.freeze(["PENDING", "ACCEPTED", "PREPARING", "READY"]);
 const POLICY_ADMINS = ["TENANT_OWNER", "RESTAURANT_OWNER", "RESTAURANT_ADMIN"];
 
 export async function cashierLimit({ restaurantId, client = prisma }) {

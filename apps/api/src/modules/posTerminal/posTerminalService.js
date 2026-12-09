@@ -200,6 +200,8 @@ async function claimTerminalOrderPayment({ order, device }) {
   };
   return prisma.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`order-payment:${order.id}`}))`;
+    const [current] = await tx.$queryRaw`SELECT status::text AS status FROM "Order" WHERE id = ${order.id}`;
+    if (["CANCELLED", "REJECTED"].includes(current?.status)) throw httpError("This order is closed.", 409, { code: "POS_ORDER_CLOSED" });
     const existing = await tx.restaurantOrderPayment.findUnique({ where: { orderId: order.id } });
     if (existing && PAYABLE_BLOCKING_STATUSES.has(existing.status)) {
       throw httpError("This order already has a completed payment.", 409, { code: "POS_CARD_ALREADY_PAID" });

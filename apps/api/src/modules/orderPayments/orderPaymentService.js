@@ -1119,7 +1119,7 @@ function refundStatusFromProvider(providerStatus) {
   return { status: "PENDING", processedAt: null };
 }
 
-export async function refundOrderPayment({ orderId, amountCents, reason, user, idempotencyKey, reasonCode = null, approvalIds = [] }) {
+export async function refundOrderPayment({ orderId, amountCents, reason, user, idempotencyKey, reasonCode = null, approvalIds = [], deviceId = null }) {
   const normalizedKey = normalizeRefundIdempotencyKey(idempotencyKey);
   const payment = await prisma.restaurantOrderPayment.findUnique({ where: { orderId }, include: { order: true, restaurant: true } });
   if (!payment) {
@@ -1163,6 +1163,7 @@ export async function refundOrderPayment({ orderId, amountCents, reason, user, i
   if (!reasonCode) throw refundError("Choose a reason code for this refund.", 400, "REFUND_REASON_CODE_REQUIRED");
   let reservation;
   let pendingNotify = null;
+  let approverUserIds = [];
   try {
     // Lock the payment row so concurrent refunds see each other's reservations and can never
     // exceed the captured amount.
@@ -1190,7 +1191,7 @@ export async function refundOrderPayment({ orderId, amountCents, reason, user, i
       const ledgerKind = refundCents === payment.totalCents && refundedBeforeCents === 0 ? "REFUND_FULL" : "REFUND_PARTIAL";
       const authz = await authorizeCorrection({
         tx, restaurantId: payment.restaurantId, locationId: payment.order?.locationId || null, user, kind: ledgerKind, amountCents: refundCents,
-        orderPaymentId: payment.id, orderId: payment.orderId, original: { capturedAt: payment.paidAt || payment.createdAt }, approvalIds, now, reasonCode, reasonCodeErrorCode: "REFUND_REASON_CODE_INVALID"
+        orderPaymentId: payment.id, orderId: payment.orderId, original: { capturedAt: payment.paidAt || payment.createdAt }, approvalIds, now, deviceId, reasonCode, reasonCodeErrorCode: "REFUND_REASON_CODE_INVALID"
       });
       const created = await tx.restaurantRefund.create({
         data: {
@@ -1217,6 +1218,7 @@ export async function refundOrderPayment({ orderId, amountCents, reason, user, i
         periodClosedAtCreate: authz.periodClosedAtCreate, actorRole: user?.role || null, createdByUserId: user?.id || null, now
       });
       await consumeApprovals(tx, authz.approvalRows, appended.entry.id);
+      approverUserIds = authz.approvalRows.map((r) => r.approverUserId);
       pendingNotify = { restaurantId: payment.restaurantId, kind: ledgerKind, amountCents: refundCents, actorUserId: user?.id, orderNumber: payment.order?.orderNumber, events: authz.notify, correctionId: appended.entry.id, reasonCode, approverIds: authz.approvalRows.map((r) => r.approverUserId) };
       return created;
     });
@@ -1228,7 +1230,7 @@ export async function refundOrderPayment({ orderId, amountCents, reason, user, i
 
   if (reservation.replayOf) return replay(reservation.replayOf);
   const restaurantRefund = await submitRefundToStripe({ refund: reservation, payment, merchant, reason });
-  await recordAudit({ actorUserId: user?.id, restaurantId: payment.restaurantId, action: "order_payment.refund.requested", entityType: "RestaurantRefund", entityId: restaurantRefund.id, metadata: { amountCents: restaurantRefund.amountCents } });
+  await recordAudit({ actorUserId: user?.id, restaurantId: payment.restaurantId, action: "order_payment.refund.requested", entityType: "RestaurantRefund", entityId: restaurantRefund.id, metadata: { amountCents: restaurantRefund.amountCents, status: restaurantRefund.status, orderPaymentId: payment.id, reasonCode, requestedByUserId: user?.id || null, approverUserIds, deviceId } });
   return restaurantRefund;
 }
 

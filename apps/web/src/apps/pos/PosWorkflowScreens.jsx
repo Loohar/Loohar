@@ -39,6 +39,7 @@ import {
 } from "./cashTender.js";
 import { canModifyPosItem, shouldOpenCustomization } from "./customization.js";
 import ManagerApproval from "./ManagerApproval.jsx";
+import { approvalOperation, hasPendingRefund, isVoidableUnpaid, operationLabel, reasonCodeFor, refundDoneMessage, refundableCents, saleTender } from "./voidRefund.js";
 import { isNativeApp } from "../../shared/nativeApp.js";
 
 function money(cents = 0) {
@@ -661,10 +662,11 @@ function CashRefundPanel({ order, onRefund, onClose }) {
   const [kind, setKind] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const remaining = cashRefundableCents(order);
-  const wholeSaleOpen = remaining === order.restaurantOrderPayment.totalCents;
+  const remaining = refundableCents(order);
+  const card = saleTender(order) === "CARD";
+  const wholeSaleOpen = !card && remaining === order.restaurantOrderPayment.totalCents;
   const cents = kind ? remaining : /^\d+(\.\d{0,2})?$/.test(amount.trim()) ? Math.round(Number(amount) * 100) : 0;
-  const ready = cents > 0 && cents <= remaining && reason.trim().length >= 3 && handedBack && !busy;
+  const ready = cents > 0 && cents <= remaining && reason.trim().length >= 3 && (card || handedBack) && !busy;
   async function submit(event) {
     event.preventDefault();
     if (!ready) return;
@@ -675,23 +677,24 @@ function CashRefundPanel({ order, onRefund, onClose }) {
     if (failure) setError(failure);
   }
   return (
-    <form className="pos-reader-settings pos-refund-form" onSubmit={submit} aria-label={`Cash refund for ${order.orderNumber}`} data-testid="refund-form">
+    <form className="pos-reader-settings pos-refund-form" onSubmit={submit} aria-label={`${card ? "Card" : "Cash"} refund for ${order.orderNumber}`} data-testid="refund-form">
       <div>
-        <strong>Cash refund · {order.orderNumber}</strong>
+        <strong>{card ? "Card" : "Cash"} refund · {order.orderNumber}</strong>
         <span>Paid {money(order.restaurantOrderPayment.totalCents)}. Up to {money(remaining)} can still be refunded. The original sale is kept.</span>
       </div>
-      <label><span>What is this?</span>
+      {card ? <small data-testid="refund-card-note">The money goes back to the customer's original card. The card company may take several days to show it, and the refund stays pending until it confirms.</small> : null}
+      {!card ? <label><span>What is this?</span>
         <select value={kind} onChange={(event) => setKind(event.target.value)} aria-label="Type of refund">
           <option value="">Refund (whole or part)</option>
           {wholeSaleOpen ? <option value="VOID_ENTERED_IN_ERROR">Void: sale rung up in error (returns the whole sale)</option> : null}
           {wholeSaleOpen ? <option value="DUPLICATE_PAYMENT">Duplicate payment (returns the whole sale)</option> : null}
         </select>
-      </label>
+      </label> : null}
       {kind ? <small>The whole sale, {money(remaining)}, is returned and recorded as a correction.</small> : null}
       <label><span>Refund amount</span><input type="number" inputMode="decimal" min="0.01" step="0.01" value={kind ? (remaining / 100).toFixed(2) : amount} disabled={Boolean(kind)} onChange={(event) => setAmount(event.target.value)} aria-label="Refund amount" data-testid="refund-amount" /></label>
       <button className="button-muted" type="button" disabled={Boolean(kind)} onClick={() => setAmount((remaining / 100).toFixed(2))}>Use full {money(remaining)}</button>
       <label><span>Reason</span><input value={reason} maxLength={500} onChange={(event) => setReason(event.target.value)} aria-label="Refund reason" placeholder="e.g. item returned" data-testid="refund-reason" /></label>
-      <label className="checkbox-row"><input type="checkbox" data-testid="refund-handed-back" checked={handedBack} onChange={(event) => setHandedBack(event.target.checked)} /><span>I am handing this cash to the customer from the drawer</span></label>
+      {!card ? <label className="checkbox-row"><input type="checkbox" data-testid="refund-handed-back" checked={handedBack} onChange={(event) => setHandedBack(event.target.checked)} /><span>I am handing this cash to the customer from the drawer</span></label> : null}
       {cents > remaining ? <small className="pos-cash-disabled-reason">That is more than can still be refunded.</small> : null}
       {error ? <div className="pos-alert" role="alert">{error}</div> : null}
       <div className="pos-workflow-actions">
@@ -702,15 +705,47 @@ function CashRefundPanel({ order, onRefund, onClose }) {
   );
 }
 
-export function PosOrdersScreen({ title, eyebrow, orders, emptyText, onBack, onRecall, onSelect, onRefund = null, onSearch = null, approval = null }) {
+function VoidOrderPanel({ order, onVoid, onClose }) {
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const ready = reason.trim().length >= 3 && !busy;
+  async function submit(event) {
+    event.preventDefault();
+    if (!ready) return;
+    setBusy(true);
+    setError("");
+    const failure = await onVoid(order, reason.trim());
+    setBusy(false);
+    if (failure) setError(failure);
+  }
+  return (
+    <form className="pos-reader-settings pos-refund-form" onSubmit={submit} aria-label={`Void order ${order.orderNumber}`} data-testid="void-form">
+      <div>
+        <strong>Void order · {order.orderNumber}</strong>
+        <span>Nothing has been paid on this order ({money(order.totalCents)}). Voiding cancels it and removes it from the kitchen. The order stays on record.</span>
+      </div>
+      <label><span>Reason</span><input value={reason} maxLength={500} onChange={(event) => setReason(event.target.value)} aria-label="Void reason" placeholder="e.g. guest left before paying" data-testid="void-reason" /></label>
+      {error ? <div className="pos-alert" role="alert">{error}</div> : null}
+      <div className="pos-workflow-actions">
+        <button className="button-danger" type="submit" disabled={!ready} data-testid="void-submit">{busy ? "Recording..." : "Void order"}</button>
+        <button className="button-muted" type="button" onClick={onClose} disabled={busy}>Cancel</button>
+      </div>
+    </form>
+  );
+}
+
+export function PosOrdersScreen({ title, eyebrow, orders, emptyText, onBack, onRecall, onSelect, onRefund = null, onSearch = null, approval = null, onVoid = null }) {
   const [pending, setPending] = useState(null);
   const [refundOrderId, setRefundOrderId] = useState("");
+  const [voidOrderId, setVoidOrderId] = useState("");
   const [searchText, setSearchText] = useState("");
   const [found, setFound] = useState(null);
   const [searchError, setSearchError] = useState("");
   const [done, setDone] = useState("");
   const listed = found || orders;
   const refunding = listed?.find((order) => order.id === refundOrderId) || null;
+  const voiding = listed?.find((order) => order.id === voidOrderId) || null;
   async function search(event) {
     event.preventDefault();
     setSearchError("");
@@ -731,20 +766,35 @@ export function PosOrdersScreen({ title, eyebrow, orders, emptyText, onBack, onR
     }
     const result = await onRefund(order, amountCents, reason, kind);
     if (result.error) return result.error;
-    return finished(order, amountCents);
+    return finished(order, amountCents, result.pending);
+  }
+  async function voidUnpaid(order, reason) {
+    if (approval) {
+      setPending({ order, amountCents: order.totalCents, reason, kind: null, isVoid: true });
+      setVoidOrderId("");
+      return "";
+    }
+    const result = await onVoid(order, reason);
+    if (result.error) return result.error;
+    return finishedVoid(order);
+  }
+  async function finishedVoid(order) {
+    setVoidOrderId("");
+    setDone(`${order.orderNumber} is voided and removed from the kitchen.`);
+    return "";
   }
   async function approveAndRefund(manager) {
     const { order, amountCents, reason, kind } = pending;
     const signed = await approval.approve({ order, amountCents, kind, reason, ...manager });
     if (signed.error) return signed.error;
-    const result = await onRefund(order, amountCents, reason, kind, signed.approvalId);
+    const result = pending.isVoid ? await onVoid(order, reason, signed.approvalId) : await onRefund(order, amountCents, reason, kind, signed.approvalId);
     if (result.error) return result.error;
     setPending(null);
-    return finished(order, amountCents);
+    return pending.isVoid ? finishedVoid(order) : finished(order, amountCents, result.pending);
   }
-  async function finished(order, amountCents) {
+  async function finished(order, amountCents, isPending = false) {
     setRefundOrderId("");
-    setDone(`${money(amountCents)} refund recorded for ${order.orderNumber}. Hand the customer ${money(amountCents)}.`);
+    setDone(refundDoneMessage({ order, amountCents, pending: isPending, money }));
     if (found) setFound(await onSearch(searchText.trim()).catch(() => null));
     return "";
   }
@@ -761,11 +811,12 @@ export function PosOrdersScreen({ title, eyebrow, orders, emptyText, onBack, onR
       {searchError ? <div className="pos-alert" role="alert">{searchError}</div> : null}
       {done ? <div className="success-box" role="status" data-testid="refund-done">{done}</div> : null}
       {pending ? <ManagerApproval
-        request={{ orderNumber: pending.order.orderNumber, operation: pending.kind === "VOID_ENTERED_IN_ERROR" ? "Void completed cash sale" : "Cash refund", amount: money(pending.amountCents), paymentMethod: "Cash", employee: approval.employeeName, reason: pending.reason }}
+        request={{ orderNumber: pending.order.orderNumber, operation: operationLabel({ order: pending.order, kind: pending.kind }), amount: money(pending.amountCents), paymentMethod: pending.isVoid ? "Not paid" : saleTender(pending.order) === "CARD" ? "Card" : "Cash", employee: approval.employeeName, reason: pending.reason }}
         loadApprovers={approval.loadApprovers} onApprove={approveAndRefund} onCancel={() => setPending(null)} /> : null}
+      {voiding ? <VoidOrderPanel key={voiding.id} order={voiding} onVoid={voidUnpaid} onClose={() => setVoidOrderId("")} /> : null}
       {refunding ? <CashRefundPanel key={refunding.id} order={refunding} onRefund={refund} onClose={() => setRefundOrderId("")} /> : null}
       <div className="pos-order-list">
-        {listed?.length ? listed.map((order) => <article key={order.id} data-testid={`order-row-${order.orderNumber}`}><div><strong>{order.orderNumber || order.name || "Order"}</strong><span>{order.customer?.name || order.customerJson?.name || "Walk-in guest"} · {order.status || "HELD"}</span><span>{order.createdAt ? new Date(order.createdAt).toLocaleString() : ""}</span></div><strong>{order.totalCents == null ? "" : money(order.totalCents)}</strong>{onRecall ? <button className="button-muted" type="button" onClick={() => onRecall(order)}>Recall</button> : null}{onSelect ? <button className="button-muted" type="button" onClick={() => onSelect(order)}>Open</button> : null}{onRefund && cashRefundableCents(order) > 0 ? <button className="button-muted" type="button" onClick={() => { setDone(""); setRefundOrderId(order.id); }} data-testid="order-refund">Refund cash</button> : null}</article>) : <div className="empty-state"><ReceiptText size={28} /><strong>{found ? "No order with that number at this location." : emptyText}</strong></div>}
+        {listed?.length ? listed.map((order) => <article key={order.id} data-testid={`order-row-${order.orderNumber}`}><div><strong>{order.orderNumber || order.name || "Order"}</strong><span>{order.customer?.name || order.customerJson?.name || "Walk-in guest"} · {order.status || "HELD"}</span><span>{order.createdAt ? new Date(order.createdAt).toLocaleString() : ""}</span></div><strong>{order.totalCents == null ? "" : money(order.totalCents)}</strong>{onRecall ? <button className="button-muted" type="button" onClick={() => onRecall(order)}>Recall</button> : null}{onSelect ? <button className="button-muted" type="button" onClick={() => onSelect(order)}>Open</button> : null}{onRefund && refundableCents(order) > 0 ? <button className="button-muted" type="button" onClick={() => { setDone(""); setVoidOrderId(""); setRefundOrderId(order.id); }} data-testid="order-refund">{saleTender(order) === "CARD" ? "Refund card" : "Refund cash"}</button> : null}{onVoid && isVoidableUnpaid(order) ? <button className="button-muted" type="button" onClick={() => { setDone(""); setRefundOrderId(""); setVoidOrderId(order.id); }} data-testid="order-void">Void order</button> : null}{hasPendingRefund(order) ? <span className="status-pill" data-testid="order-refund-pending">Refund pending</span> : null}</article>) : <div className="empty-state"><ReceiptText size={28} /><strong>{found ? "No order with that number at this location." : emptyText}</strong></div>}
       </div>
     </section>
   );

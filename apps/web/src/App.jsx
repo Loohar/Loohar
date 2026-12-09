@@ -66,6 +66,7 @@ import DeviceManagement from "./apps/restaurant/DeviceManagement.jsx";
 import CashierLimit from "./apps/restaurant/CashierLimit.jsx";
 import DayCloseScreen from "./apps/pos/DayCloseScreen.jsx";
 import { canCloseBusinessDay } from "./apps/pos/dayClose.js";
+import { approvalOperation, reasonCodeFor, saleTender } from "./apps/pos/voidRefund.js";
 import { cashTenderInputToCents, cashTenderSummary } from "./apps/pos/cashTender.js";
 import { filterPosMenuItems, preparePosMenuItems } from "./apps/pos/menuPerformance.js";
 import {
@@ -10027,12 +10028,26 @@ export function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, u
   // One key per refund attempt: sending the same amount again after a lost reply cannot refund twice.
   const refundKeysRef = useRef(new Map());
   async function refundCashSale(order, amountCents, reason, correctionKind = null, approvalId = null) {
+    const card = saleTender(order) === "CARD";
     const attempt = `${order.id}:${amountCents}:${correctionKind || "refund"}:${order.restaurantOrderPayment?.refunds?.length || 0}`;
     if (!refundKeysRef.current.has(attempt)) refundKeysRef.current.set(attempt, globalThis.crypto.randomUUID());
+    let result = {};
     try {
-      await posApi("/payments/cash/refund", { method: "POST", body: { orderId: order.id, amountCents, reason, reasonCode: correctionKind === "VOID_ENTERED_IN_ERROR" ? "ENTERED_IN_ERROR" : correctionKind === "DUPLICATE_PAYMENT" ? "DUPLICATE_PAYMENT" : "OTHER_WITH_NOTE", ...(correctionKind ? { correctionKind } : {}), ...(approvalId ? { approvalIds: [approvalId] } : {}) }, headers: { "idempotency-key": refundKeysRef.current.get(attempt) } });
+      // A card sale goes back to the original card through the provider; a cash sale comes out of the drawer.
+      result = await posApi(card ? "/payments/card/refund" : "/payments/cash/refund", { method: "POST", body: { orderId: order.id, amountCents, reason, reasonCode: reasonCodeFor(correctionKind), ...(!card && correctionKind ? { correctionKind } : {}), ...(approvalId ? { approvalIds: [approvalId] } : {}) }, headers: { "idempotency-key": refundKeysRef.current.get(attempt) } });
     } catch (posError) {
       return { error: posError?.message || "The refund was not recorded." };
+    }
+    await Promise.allSettled([loadOrderLists(), refreshPosConfig()]);
+    return { error: "", pending: Boolean(card && result?.refund?.status === "PENDING") };
+  }
+
+  // Voids a submitted order nobody has paid for. One key per order, so a repeat after a lost reply is the same void.
+  async function voidRegisterOrder(order, reason, approvalId = null) {
+    try {
+      await posApi(`/orders/${encodeURIComponent(order.id)}/void`, { method: "POST", body: { reason, reasonCode: "ENTERED_IN_ERROR", ...(approvalId ? { approvalIds: [approvalId] } : {}) }, headers: { "idempotency-key": `void-${order.id}` } });
+    } catch (posError) {
+      return { error: posError?.message || "The order was not voided." };
     }
     await Promise.allSettled([loadOrderLists(), refreshPosConfig()]);
     return { error: "" };
@@ -10043,8 +10058,7 @@ export function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, u
     loadApprovers: async () => (await posApi("/corrections/approvers")).approvers,
     // Same classification the server applies, so the sign-off matches the refund that follows.
     async approve({ order, amountCents, kind, reason, staffId, pin }) {
-      const refunds = (order.restaurantOrderPayment?.refunds || []).filter((entry) => ["PENDING", "SUCCEEDED"].includes(entry.status));
-      const operation = kind === "VOID_ENTERED_IN_ERROR" ? "VOID" : !refunds.length && amountCents === order.restaurantOrderPayment.totalCents ? "REFUND_FULL" : "REFUND_PARTIAL";
+      const operation = approvalOperation({ order, amountCents, kind });
       try {
         const signed = await posApi("/corrections/manager-approvals", { method: "POST", body: { staffId, pin, orderId: order.id, kind: operation, amountCents, note: reason } });
         return { approvalId: signed.approvalId };
@@ -10700,6 +10714,7 @@ export function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, u
           onBack={returnHome}
           onSelect={openOrderReceipt}
           onRefund={orderListMode === "recent" && (cashierRefunds || (config?.permissions || []).includes("POS_REFUND_CASH")) ? refundCashSale : null}
+          onVoid={orderListMode === "open" && (cashierRefunds || (config?.permissions || []).includes("POS_REFUND_CASH")) ? voidRegisterOrder : null}
           approval={cashierRefunds}
           onSearch={orderListMode === "recent" && (config?.permissions || []).includes("POS_REFUND_CASH") ? searchPosOrders : null}
         />

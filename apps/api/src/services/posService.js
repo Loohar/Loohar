@@ -1457,6 +1457,10 @@ export async function settleCashOrderTransaction({
 }) {
   // Lock the payment, then the drawer (the same order as cash refunds), and recheck both: a card
   // webhook or a shift close may have landed since the caller read them.
+  // A void takes the same per-order lock, so an order cancelled at the register can never also be paid.
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`order-payment:${order.id}`}))`;
+  const [heldOrder] = await tx.$queryRaw`SELECT status::text AS status FROM "Order" WHERE id = ${order.id} FOR UPDATE`;
+  if (["CANCELLED", "REJECTED"].includes(heldOrder?.status)) throw httpError("This order is closed.", 409, { code: "POS_ORDER_CLOSED" });
   const [heldPayment] = await tx.$queryRaw`SELECT provider::text AS provider, status::text AS status FROM "RestaurantOrderPayment" WHERE "orderId" = ${order.id} FOR UPDATE`;
   if (heldPayment && heldPayment.provider !== "MANUAL" && ["PAID", "PARTIALLY_REFUNDED", "REFUNDED"].includes(heldPayment.status)) {
     throw httpError("This order is already paid.", 409, { code: "POS_ORDER_ALREADY_PAID" });
@@ -2612,7 +2616,12 @@ export async function cardPaymentIntent({ restaurantId, user, orderId, deviceId,
   if (!merchant?.stripeChargesEnabled || merchant.status !== "ENABLED") {
     throw httpError("Restaurant payment account is not ready for card payments.", 409, { code: "POS_CARD_MERCHANT_NOT_READY" });
   }
-  const orderPayment = await prisma.restaurantOrderPayment.upsert({
+  const orderPayment = await prisma.$transaction(async (tx) => {
+    // Held with a register void's lock, so a voided order is never given a payment.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`order-payment:${order.id}`}))`;
+    const [current] = await tx.$queryRaw`SELECT status::text AS status FROM "Order" WHERE id = ${order.id}`;
+    if (["CANCELLED", "REJECTED"].includes(current?.status)) throw httpError("This order is closed.", 409, { code: "POS_ORDER_CLOSED" });
+    return tx.restaurantOrderPayment.upsert({
     where: { orderId: order.id },
     update: {
       provider: "STRIPE_CONNECT",
@@ -2641,6 +2650,7 @@ export async function cardPaymentIntent({ restaurantId, user, orderId, deviceId,
       restaurantNetCents: order.totalCents,
       quoteJson: zeroPlatformFeeQuoteJson({ source: "POS", deviceId: device.id })
     }
+  });
   });
   await recordAudit({
     actorUserId: user.id,

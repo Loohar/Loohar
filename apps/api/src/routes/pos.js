@@ -45,6 +45,8 @@ import {
   withPosOfflineMenuProofs
 } from "../services/posService.js";
 import { refundCashPayment } from "../services/cashRefundService.js";
+import { refundCardPaymentAtRegister } from "../services/cardRefundService.js";
+import { voidUnpaidOrder } from "../services/orderVoidService.js";
 import { addCorrectionNote, listCorrections } from "../services/financialCorrectionService.js";
 import { approveCorrectionRequest, approveCorrectionWithManagerPin, cashierLimit, cashierLimitForSettings, registerApprovers, setCashierLimit } from "../services/correctionAuthorizationService.js";
 import { closeBusinessDay, previewBusinessDay } from "../services/businessDayService.js";
@@ -570,6 +572,35 @@ router.post("/:restaurantId/pos/payments/cash/refund", forbidInSupportSession, r
       idempotencyKey: req.get("idempotency-key"),
       sessionDevice: req.posSessionDevice,
       ...deviceContext(req)
+    });
+    res.status(result.replayed ? 200 : 201).json(result);
+  } catch (error) {
+    next(error);
+  }
+});
+
+// A cashier returns part or all of a card sale to the card with a manager PIN approval for this exact refund.
+router.post("/:restaurantId/pos/payments/card/refund", forbidInSupportSession, requirePosSession, async (req, res, next) => {
+  try {
+    const result = await refundCardPaymentAtRegister({
+      restaurantId: req.resolvedRestaurantId, user: req.user, orderId: req.body?.orderId, amountCents: req.body?.amountCents,
+      reason: req.body?.reason, reasonCode: req.body?.reasonCode || null,
+      approvalIds: Array.isArray(req.body?.approvalIds) ? req.body.approvalIds.map(String).slice(0, 5) : [],
+      idempotencyKey: req.get("idempotency-key"), sessionDevice: req.posSessionDevice
+    });
+    res.status(result.pending ? 202 : 201).json(result);
+  } catch (error) {
+    next(error);
+  }
+});
+
+// Voids a submitted order that has no payment on it.
+router.post("/:restaurantId/pos/orders/:orderId/void", forbidInSupportSession, requirePosSession, async (req, res, next) => {
+  try {
+    const result = await voidUnpaidOrder({
+      restaurantId: req.resolvedRestaurantId, user: req.user, orderId: req.params.orderId, reason: req.body?.reason, reasonCode: req.body?.reasonCode || null,
+      approvalIds: Array.isArray(req.body?.approvalIds) ? req.body.approvalIds.map(String).slice(0, 5) : [],
+      idempotencyKey: req.get("idempotency-key"), sessionDevice: req.posSessionDevice
     });
     res.status(result.replayed ? 200 : 201).json(result);
   } catch (error) {
