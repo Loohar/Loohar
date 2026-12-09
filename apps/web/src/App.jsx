@@ -10465,7 +10465,7 @@ export function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, u
           hasDraft={cart.length > 0}
           title={initialConnectionUnavailable ? "Unable to connect to Loohar POS server." : "Register is offline"}
           message={`${knownOfflineDetail}${initialConnectionUnavailable ? "Check the connection and retry." : ""}`}
-          developmentHint={initialConnectionUnavailable && import.meta.env.DEV ? "For local testing, keep this iPhone on the same Wi-Fi as the development Mac, then retry." : ""}
+          developmentHint={initialConnectionUnavailable && import.meta.env.DEV ? "For local testing, keep this device on the same network as the development Mac, then retry." : ""}
           onRetry={retryFailedPosRequests}
         />
       );
@@ -10762,7 +10762,7 @@ export function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, u
         <RecoveryScreen
           title={startupConnectionFailed ? "Unable to connect to Loohar POS server." : "Register recovery"}
           message={workflow.context.message || error?.message || (typeof error === "string" ? error : "")}
-          developmentHint={startupConnectionFailed && import.meta.env.DEV ? "For local testing, keep this iPhone on the same Wi-Fi as the development Mac, then retry." : ""}
+          developmentHint={startupConnectionFailed && import.meta.env.DEV ? "For local testing, keep this device on the same network as the development Mac, then retry." : ""}
           retrying={loading}
           onRetry={retryFailedPosRequests}
           onLock={lockRegister}

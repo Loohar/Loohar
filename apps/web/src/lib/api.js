@@ -63,7 +63,8 @@ async function parseApiError(response) {
 }
 
 function createApiError(response, payload = {}) {
-  const error = new Error(payload.error || `Request failed with ${response.status}`);
+  // Some server errors send { error: { code, message } } instead of a sentence.
+  const error = new Error((typeof payload.error === "string" ? payload.error : payload.error?.message) || `Request failed with ${response.status}`);
   error.status = response.status;
   error.payload = payload;
   error.code = payload.code || null;
