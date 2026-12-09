@@ -46,7 +46,7 @@ import {
 } from "../services/posService.js";
 import { refundCashPayment } from "../services/cashRefundService.js";
 import { addCorrectionNote, listCorrections } from "../services/financialCorrectionService.js";
-import { approveCorrectionRequest } from "../services/correctionAuthorizationService.js";
+import { approveCorrectionRequest, approveCorrectionWithManagerPin } from "../services/correctionAuthorizationService.js";
 import { closeBusinessDay, previewBusinessDay } from "../services/businessDayService.js";
 
 const router = express.Router();
@@ -575,6 +575,21 @@ router.post("/:restaurantId/pos/corrections/approvals", forbidInSupportSession, 
       note: req.body?.note, deviceId: deviceContext(req).deviceId
     });
     res.status(result.replayed ? 200 : 201).json({ approvalId: result.approval.id, requestHash: result.requestHash, expiresAt: result.approval.expiresAt, stepUpVerified: result.approval.stepUpVerified });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// The employee at the register asks; a manager types their PIN. The requester is the signed-in employee, never the body.
+router.post("/:restaurantId/pos/corrections/manager-approvals", posPinLimiter, forbidInSupportSession, requirePosSession, async (req, res, next) => {
+  try {
+    const result = await approveCorrectionWithManagerPin({
+      restaurantId: req.resolvedRestaurantId, requester: req.user, staffId: req.body?.staffId, pin: req.body?.pin,
+      orderId: req.body?.orderId, kind: req.body?.kind, amountCents: req.body?.amountCents, note: req.body?.note,
+      device: req.posSessionDevice, ipAddress: req.ip || null, userAgent: req.get("user-agent") || null
+    });
+    res.set("Cache-Control", "no-store");
+    res.status(result.replayed ? 200 : 201).json({ approvalId: result.approval.id, expiresAt: result.approval.expiresAt, stepUpVerified: result.approval.stepUpVerified });
   } catch (error) {
     next(error);
   }

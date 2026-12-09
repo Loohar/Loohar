@@ -100,7 +100,7 @@ const POS_ROLES = new Set(["TENANT_OWNER", "RESTAURANT_OWNER", "RESTAURANT_ADMIN
 const PIN_MANAGEMENT_ROLES = new Set(["TENANT_OWNER", "RESTAURANT_OWNER", "RESTAURANT_ADMIN", "RESTAURANT_MANAGER"]);
 // Existing PINs of 4 or 5 digits still unlock a password-signed-in register; new PINs and PIN sign-in need 6.
 const POS_PIN_PATTERN = /^\d{4,8}$/;
-const NEW_POS_PIN_PATTERN = /^\d{6,8}$/;
+export const NEW_POS_PIN_PATTERN = /^\d{6,8}$/;
 const POS_PIN_MAX_ATTEMPTS = 5;
 const POS_PIN_LOCKOUT_MS = 5 * 60 * 1000;
 const OPEN_ORDER_STATUSES = ["PENDING", "ACCEPTED", "PREPARING", "READY", "PICKED_UP", "ON_THE_WAY"];
@@ -399,7 +399,7 @@ export async function cashierPinStatus({ restaurantId, user }) {
 }
 
 // An attempt is reserved before the PIN is compared, so parallel guesses cannot exceed the limit.
-async function verifyStaffPin({ staff, user, pin, pattern = POS_PIN_PATTERN, restaurantId, deviceId = null, ipAddress = null, userAgent = null, action }) {
+export async function verifyStaffPin({ staff, user, pin, pattern = POS_PIN_PATTERN, restaurantId, deviceId = null, ipAddress = null, userAgent = null, action }) {
   const now = new Date();
   const notLocked = { OR: [{ posPinLockedUntil: null }, { posPinLockedUntil: { lte: now } }] };
   const reserved = await prisma.restaurantStaff.updateMany({
@@ -3016,9 +3016,9 @@ async function registerForCredential(auth) {
   return { device, locationId: await resolvePosLocationId(auth.restaurantId, device.locationId) };
 }
 
-const signInUser = { id: true, email: true, name: true, role: true, status: true, restaurantId: true, sessionVersion: true, accessExpiresAt: true };
+export const signInUser = { id: true, email: true, name: true, role: true, status: true, restaurantId: true, sessionVersion: true, accessExpiresAt: true };
 
-function canUsePinSignIn(staff, restaurantId, locationId) {
+export function canUsePinSignIn(staff, restaurantId, locationId) {
   const user = staff.user;
   const locations = staffLocationIds(staff);
   return Boolean(staff.posPinHash)

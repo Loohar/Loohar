@@ -14,7 +14,7 @@ const ALLOWED = {
   GET: ["bootstrap", "config", "menu", "held-orders", "open-orders", "recent-orders", "shifts/current", "orders/[^/]+/receipt",
     "terminal/readers", "payments/terminal/status", "business-day/[^/]+", "corrections"],
   POST: ["quotes", "orders", "held-orders", "held-orders/[^/]+/(?:recall|submit)", "payments/cash", "payments/cash/refund",
-    "payments/card", "payments/terminal", "payments/terminal/cancel", "terminal/connection-token", "corrections/approvals",
+    "payments/card", "payments/terminal", "payments/terminal/cancel", "terminal/connection-token", "corrections/approvals", "corrections/manager-approvals",
     "corrections/note", "business-day/[^/]+/close", "offline/reconcile", "shifts/clock-in", "shifts/[^/]+/clock-out", "devices/heartbeat"]
 };
 const patterns = Object.fromEntries(Object.entries(ALLOWED).map(([method, paths]) => [method, new RegExp(`^/api/restaurants?/([^/]+)/pos/(?:${paths.join("|")})/?$`)]));

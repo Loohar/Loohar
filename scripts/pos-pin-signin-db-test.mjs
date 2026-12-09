@@ -196,3 +196,36 @@ test("a PIN token cannot be verified with the ordinary access key, and the switc
     process.env.POS_PIN_SIGNIN_ENABLED = "true";
   }
 });
+
+test("a manager PIN signs off exactly one correction for the signed-in employee and grants nothing else", async () => {
+  const manager = await employee(A.r, "RESTAURANT_MANAGER", { pin: "551177" });
+  const foreignManager = await employee(B.r, "RESTAURANT_MANAGER", { pin: "551177" });
+  const customer = await prisma.customer.create({ data: { restaurantId: A.r.id, name: "g", email: `${run}-g@example.test` } });
+  const order = await prisma.order.create({ data: { restaurantId: A.r.id, customerId: customer.id, locationId: A.r.main.id, orderNumber: `${run}-mp`, type: "PICKUP", status: "PENDING", subtotalCents: 1000, totalCents: 1000 } });
+  await prisma.restaurantOrderPayment.create({ data: { restaurantId: A.r.id, orderId: order.id, status: "PAID", subtotalCents: 1000, totalCents: 1000, restaurantGrossCents: 1000, restaurantNetCents: 1000, provider: "MANUAL" } });
+  const reg = await register(A.r, A.owner);
+  const session = (await signIn(reg, A.cashier)).json;
+  const ask = (who, extra = {}) => call("POST", `/api/restaurants/${A.r.id}/pos/corrections/manager-approvals`, {
+    token: session.accessToken, headers: { "x-loohar-device-id": reg.device.id, "x-loohar-pos-session": session.posSessionToken },
+    body: { staffId: who.staff.id, pin: "551177", orderId: order.id, kind: "REFUND_PARTIAL", amountCents: 400, requestedByUserId: A.owner.user.id, ...extra }
+  });
+
+  assert.equal((await ask(manager, { pin: "000000" })).status, 401, "wrong PIN");
+  assert.equal((await ask(foreignManager)).status, 403, "another restaurant's manager");
+  assert.equal((await ask(A.server)).status, 403, "not a manager");
+  const ok = await ask(manager);
+  assert.equal(ok.status, 201, JSON.stringify(ok.json));
+  assert.equal(ok.json.stepUpVerified, false, "a PIN is not a step-up check");
+  assert.deepEqual(Object.keys(ok.json).sort(), ["approvalId", "expiresAt", "stepUpVerified"], "no token for the manager");
+  const row = await prisma.financialCorrectionApproval.findUnique({ where: { id: ok.json.approvalId } });
+  assert.deepEqual([row.requestedByUserId, row.approverUserId, row.amountCents, row.kind], [A.cashier.user.id, manager.user.id, 400, "REFUND_PARTIAL"], "both people recorded; requester from the session");
+  const again = await ask(manager);
+  assert.equal(again.json.approvalId, ok.json.approvalId, "asking again does not create a second sign-off");
+  assert.notEqual((await ask(manager, { amountCents: 900 })).json.approvalId, ok.json.approvalId, "another amount is another sign-off");
+  assert.equal(await prisma.authSession.count({ where: { userId: manager.user.id } }), 0, "the manager is never signed in");
+  assert.equal(await prisma.auditLog.count({ where: { restaurantId: A.r.id, action: "finance.correction.approved", actorUserId: manager.user.id } }), 2);
+
+  let last;
+  for (let i = 0; i < 6; i += 1) last = await ask(manager, { pin: "000000" });
+  assert.equal(last.status, 423, "guessing locks the manager's PIN");
+});

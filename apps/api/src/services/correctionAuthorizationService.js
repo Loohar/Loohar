@@ -2,7 +2,8 @@
 // business day is closed, and what the restaurant's policy says. Approvals are stored sign-offs bound to
 // the exact request (kind, payment, amount) so an approver cannot be shown one amount and sign another.
 import { prisma } from "../config/prisma.js";
-import { assertPosPermission, httpError, POS_PERMISSION } from "./posService.js";
+import { assertPosPermission, canUsePinSignIn, httpError, NEW_POS_PIN_PATTERN, POS_PERMISSION, signInUser, verifyStaffPin } from "./posService.js";
+import { pinSignInEnabled } from "./posPinSessionScope.js";
 import { verifyMfaForUser } from "./mfaService.js";
 import { businessDateFor, correctionRequestHash, dayCloseFor, loadPolicy, resolveTimeZone } from "./correctionLedgerService.js";
 import { DECISIONS, evaluateCorrectionPolicy } from "./financialCorrectionPolicy.js";
@@ -102,4 +103,20 @@ export async function approveCorrectionRequest({ restaurantId, user, orderId, ki
   const payment = await prisma.restaurantOrderPayment.findFirst({ where: { orderId, restaurantId }, select: { id: true } });
   if (!payment) throw httpError("Order payment not found.", 404, { code: "CORRECTION_PAYMENT_NOT_FOUND" });
   return createApproval({ restaurantId, approver: user, requestedByUserId, mfaCode, deviceId, note, request: { kind, orderPaymentId: payment.id, orderId, amountCents } });
+}
+
+// A manager authorizes one exact correction from the employee's own register session by entering their
+// PIN. It records a single-use sign-off and nothing else: no session or token is issued for the manager,
+// a PIN is never a step-up check, and who may carry out the correction is still decided by policy.
+export async function approveCorrectionWithManagerPin({ restaurantId, requester, staffId, pin, orderId, kind, amountCents, device, note = null, ipAddress = null, userAgent = null }) {
+  if (!pinSignInEnabled()) throw httpError("Register PIN sign-in is turned off.", 503, { code: "POS_PIN_SIGN_IN_DISABLED" });
+  const staff = await prisma.restaurantStaff.findFirst({ where: { id: String(staffId || ""), restaurantId, active: true }, include: { user: { select: signInUser } } });
+  const role = policyRoleFor(staff?.user?.role);
+  if (!staff || !canUsePinSignIn(staff, restaurantId, device?.locationId || null) || (role !== "MANAGER" && role !== "OWNER")) {
+    throw httpError("This person cannot authorize on this register.", 403, { code: "CORRECTION_APPROVER_ROLE_DENIED" });
+  }
+  if (staff.userId === requester.id) throw httpError("You cannot approve your own correction.", 403, { code: "CORRECTION_SELF_APPROVAL_DENIED" });
+  await verifyStaffPin({ staff, user: requester, pin, pattern: NEW_POS_PIN_PATTERN, restaurantId, deviceId: device?.id || null, ipAddress, userAgent, action: "pos.manager_pin.failed" });
+  const approver = { id: staff.user.id, role: staff.user.role, restaurantId };
+  return approveCorrectionRequest({ restaurantId, user: approver, orderId, kind, amountCents, requestedByUserId: requester.id, deviceId: device?.id || null, note });
 }
