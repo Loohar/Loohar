@@ -703,6 +703,8 @@ model MenuCategory {
   name         String
   sortOrder    Int        @default(0)
   active       Boolean    @default(true)
+  taxTreatment TaxTreatment @default(LOCATION_DEFAULT)
+  taxRuleJson  Json?
   restaurant   Restaurant @relation(fields: [restaurantId], references: [id])
   items        MenuItem[]
   createdAt    DateTime   @default(now())
@@ -731,6 +733,8 @@ model MenuItem {
   isSpicy             Boolean               @default(false)
   isDairyFree         Boolean               @default(false)
   isNutFree           Boolean               @default(false)
+  taxTreatment        TaxTreatment          @default(LOCATION_DEFAULT)
+  taxRuleJson         Json?
   restaurant          Restaurant            @relation(fields: [restaurantId], references: [id])
   category            MenuCategory          @relation(fields: [categoryId], references: [id])
   options             MenuItemOption[]
@@ -740,6 +744,12 @@ model MenuItem {
   updatedAt           DateTime              @updatedAt
 
   @@unique([id, restaurantId])
+}
+
+enum TaxTreatment {
+  LOCATION_DEFAULT
+  EXEMPT
+  CUSTOM_RULE
 }
 
 model MenuItemOptionGroup {
@@ -1620,6 +1630,7 @@ model OrderTaxSnapshot {
   source             String?
   taxableAmountCents Int
   taxRateBps         Int
+  taxRateMicros      Int?
   taxCents           Int
   jurisdictionJson   Json?
   createdAt          DateTime @default(now())
@@ -1671,6 +1682,7 @@ model TaxConfiguration {
   restaurantId   String
   provider       String     @default("manual")
   taxRateBps     Int
+  taxRateMicros  Int?
   taxInclusive   Boolean    @default(false)
   enabled        Boolean    @default(true)
   nexusJson      Json?
@@ -1690,6 +1702,7 @@ model LocationTaxProfile {
   provider                 String
   source                   String
   taxRateBps               Int
+  taxRateMicros            Int?
   taxInclusive             Boolean               @default(false)
   enabled                  Boolean               @default(false)
   countryCode              String?
