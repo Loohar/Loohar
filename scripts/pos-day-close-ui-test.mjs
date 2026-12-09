@@ -99,6 +99,8 @@ test("refusals and failures show the server's sentence and nothing is claimed cl
 test("the cashier limit panel reads with a full sign-in, edits only for owners, sends the code once and shows the server's refusal", () => {
   assert.match(panel, /api\(`\$\{base\}\/settings`/);
   assert.match(panel, /canEditCashierLimit\(role\)/);
+  // A wrong authenticator code answers 401; the owner must see the message, not be signed out.
+  assert.match(panel, /method: "PUT"[^)]*clearOnUnauthorized: false/);
   assert.match(panel, /setMfaCode\(""\)/, "the authenticator code is cleared after every attempt");
   assert.match(panel, /failure\?\.message \|\| "The limit was not changed\."/);
   assert.match(panel, /Only an owner or administrator can change this limit\./);

@@ -31,7 +31,7 @@ export default function CashierLimit({ apiOnline, token, restaurantId, role }) {
     setBusy(true);
     setMessage({ ok: "", error: "" });
     try {
-      const saved = await api(base, { method: "PUT", token, body, skipDedupe: true });
+      const saved = await api(base, { method: "PUT", token, body, skipDedupe: true, clearOnUnauthorized: false });
       setLimitCents(saved.cashierWithManagerLimitCents);
       setDollars("");
       setMessage({ ok: `Cashier limit is now ${money(saved.cashierWithManagerLimitCents)}.`, error: "" });
