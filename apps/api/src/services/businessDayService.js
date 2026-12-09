@@ -33,7 +33,10 @@ export function reconcile({ unledgeredRefunds = [], cashRefundLedgerCents = 0, c
   if (pendingRefunds) blockers.push({ code: "REFUNDS_PENDING", count: pendingRefunds });
   // Gross size of every difference: a shortage must never cancel an overage or an unrecorded refund.
   const discrepancyCents = Math.abs(unledgeredRefundCents) + Math.abs(cashParityDiffCents) + drawerAbsoluteCents;
-  return { unledgeredRefundCount: unledgeredRefunds.length, unledgeredRefundCents, cashParityDiffCents, drawerDiscrepancyCents, discrepancyCents, blockers, balanced: discrepancyCents === 0 && blockers.length === 0 };
+  // Drawer differences are counted minus expected, so shortages and overages follow from the gross size and the net.
+  const drawerShortageCents = (drawerAbsoluteCents - drawerDiscrepancyCents) / 2;
+  const drawerOverageCents = (drawerAbsoluteCents + drawerDiscrepancyCents) / 2;
+  return { unledgeredRefundCount: unledgeredRefunds.length, unledgeredRefundCents, cashParityDiffCents, drawerDiscrepancyCents, drawerShortageCents, drawerOverageCents, discrepancyCents, blockers, balanced: discrepancyCents === 0 && blockers.length === 0 };
 }
 
 export function totalsHash(totals, reconciliation) {

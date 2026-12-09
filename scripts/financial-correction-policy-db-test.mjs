@@ -288,6 +288,9 @@ test("business day close: reconciles, blocks on open drawers and pending refunds
   assert.equal(clean.balanced, true);
   const off = svc.reconcile({ unledgeredRefunds: [{ amountCents: 700 }], cashRefundLedgerCents: -500, cashRefundCorrectionCents: -500, drawerDiscrepancyCents: -100 });
   assert.deepEqual([off.discrepancyCents, off.balanced], [800, false]); // differences add up; they never offset
+  // Two drawers, one $3.00 short and one $1.00 over: shown separately, never netted away.
+  const mixed = svc.reconcile({ drawerDiscrepancyCents: -200, drawerAbsoluteCents: 400 });
+  assert.deepEqual([mixed.drawerShortageCents, mixed.drawerOverageCents, mixed.drawerDiscrepancyCents], [300, 100, -200]);
   assert.equal(svc.reconcile({ openSessions: 1, pendingRefunds: 1 }).blockers.length, 2);
   assert.equal(svc.tenderOf({ provider: "MANUAL", quoteJson: { source: "POS_CASH" } }), "CASH");
   assert.equal(svc.tenderOf({ provider: "STRIPE_CONNECT" }), "CARD");
