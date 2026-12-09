@@ -39,6 +39,9 @@ const T_TWO = { upToCents: null, requires: "MANAGER", approvals: 2, requireOwner
 export const DEFAULT_POLICY = Object.freeze({
   version: "DEFAULT-1",
   requireReasonCode: true,
+  // Owner approved: a cashier may carry out a void or refund up to this total per payment when a manager
+  // authorizes that exact request. Restaurants may change it.
+  cashierWithManagerLimitCents: 5000,
   reasonCodes: ["ENTERED_IN_ERROR", "DUPLICATE_PAYMENT", "CUSTOMER_COMPLAINT", "ITEM_UNAVAILABLE", "WRONG_TENDER", "TIP_CORRECTION", "CASH_COUNT_ERROR", "CHARGEBACK", "CUSTOMER_TIP_CHOICE", "OTHER_WITH_NOTE"],
   refundToOriginalTenderOnly: true,
   closedPeriod: {
@@ -220,6 +223,25 @@ export function evaluateCorrectionPolicy({ policy = DEFAULT_POLICY, ctx }) {
   if (ownerMissing) bits.push("an owner");
   if (stepUpMissing) bits.push("a fresh step-up check by the owner");
   return { decision: DECISIONS.NEEDS_APPROVAL, approval, reasons: [...reasons, `Needs ${bits.join(", ")}.`], notify };
+}
+
+export const CASHIER_KINDS = Object.freeze(["VOID", "REFUND_FULL", "REFUND_PARTIAL"]);
+
+// A cashier never acts alone. `priorReducedCents` is everything already returned on the payment, so
+// splitting a refund into small pieces cannot pass the limit.
+export function evaluateCashierCorrection({ policy = DEFAULT_POLICY, kind, amountCents, priorReducedCents = 0, approvals = [], actorId, capturedAt = null, dayClosedAt = null, now }) {
+  const deny = (reason) => ({ decision: DECISIONS.DENY, approval: null, reasons: [reason], notify: [] });
+  if (!CASHIER_KINDS.includes(kind)) return deny("A manager must carry out this correction.");
+  if (dayClosedAt) return deny("The business day is closed. A manager must carry out this correction.");
+  const maxAge = policy.kinds?.[kind]?.maxAgeMs;
+  if (maxAge != null && capturedAt && new Date(now).getTime() - new Date(capturedAt).getTime() > maxAge) return deny(`${kind} is past its time limit after the original payment.`);
+  const limit = policy.cashierWithManagerLimitCents;
+  if (!isCents(limit) || priorReducedCents + amountCents > limit) return deny("This is above the cashier limit for this payment. A manager must carry it out.");
+  const approval = { tier: limit, minRole: "MANAGER", count: 1, missing: 1, ownerRequired: false, stepUp: false, satisfied: false };
+  if (!approvals.some((a) => a.userId !== actorId && ROLE_RANK[a.role] >= ROLE_RANK.MANAGER)) {
+    return { decision: DECISIONS.NEEDS_APPROVAL, approval, reasons: ["A manager must authorize this request."], notify: [] };
+  }
+  return { decision: DECISIONS.ALLOW, approval: { ...approval, missing: 0, satisfied: true }, reasons: ["Manager authorized."], notify: [] };
 }
 
 // Convenience: invariants first (hard failures deny), then policy.

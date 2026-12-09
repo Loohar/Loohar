@@ -202,7 +202,7 @@ test("a manager PIN signs off exactly one correction for the signed-in employee 
   const foreignManager = await employee(B.r, "RESTAURANT_MANAGER", { pin: "551177" });
   const customer = await prisma.customer.create({ data: { restaurantId: A.r.id, name: "g", email: `${run}-g@example.test` } });
   const order = await prisma.order.create({ data: { restaurantId: A.r.id, customerId: customer.id, locationId: A.r.main.id, orderNumber: `${run}-mp`, type: "PICKUP", status: "PENDING", subtotalCents: 1000, totalCents: 1000 } });
-  await prisma.restaurantOrderPayment.create({ data: { restaurantId: A.r.id, orderId: order.id, status: "PAID", subtotalCents: 1000, totalCents: 1000, restaurantGrossCents: 1000, restaurantNetCents: 1000, provider: "MANUAL" } });
+  await prisma.restaurantOrderPayment.create({ data: { restaurantId: A.r.id, orderId: order.id, status: "PAID", subtotalCents: 1000, totalCents: 1000, restaurantGrossCents: 1000, restaurantNetCents: 1000, provider: "MANUAL", quoteJson: { source: "POS_CASH" } } });
   const reg = await register(A.r, A.owner);
   const session = (await signIn(reg, A.cashier)).json;
   const ask = (who, extra = {}) => call("POST", `/api/restaurants/${A.r.id}/pos/corrections/manager-approvals`, {
@@ -210,7 +210,7 @@ test("a manager PIN signs off exactly one correction for the signed-in employee 
     body: { staffId: who.staff.id, pin: "551177", orderId: order.id, kind: "REFUND_PARTIAL", amountCents: 400, requestedByUserId: A.owner.user.id, ...extra }
   });
 
-  assert.equal((await ask(manager, { pin: "000000" })).status, 401, "wrong PIN");
+  assert.equal((await ask(manager, { pin: "000000" })).status, 403, "wrong PIN");
   assert.equal((await ask(foreignManager)).status, 403, "another restaurant's manager");
   assert.equal((await ask(A.server)).status, 403, "not a manager");
   const ok = await ask(manager);

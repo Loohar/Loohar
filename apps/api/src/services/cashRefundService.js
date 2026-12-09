@@ -56,7 +56,8 @@ export async function refundCashPayment({
   approvalIds = []
 }) {
   await assertPosFeature(restaurantId, "POST");
-  await assertPosPermission(user, restaurantId, POS_PERMISSION.REFUND_CASH);
+  // A cashier needs no standing refund permission: every cashier refund requires a manager's sign-off below.
+  await assertPosPermission(user, restaurantId, user.role === "CASHIER" ? POS_PERMISSION.ACCESS : POS_PERMISSION.REFUND_CASH);
   const key = normalizeRefundIdempotencyKey(idempotencyKey);
   if (!Number.isSafeInteger(amountCents) || amountCents <= 0) {
     throw httpError("Enter a refund amount greater than zero, in whole cents.", 400, { code: "POS_CASH_REFUND_AMOUNT_INVALID" });
@@ -133,7 +134,7 @@ export async function refundCashPayment({
     const ledgerKind = correctionKind === "VOID_ENTERED_IN_ERROR" ? "VOID" : amountCents === payment.totalCents && refundedBeforeCents === 0 ? "REFUND_FULL" : "REFUND_PARTIAL";
     const authz = await authorizeCorrection({
       tx, restaurantId, locationId, user, kind: ledgerKind, amountCents, orderPaymentId: payment.id, orderId: order.id,
-      original: { capturedAt: payment.paidAt || payment.createdAt }, approvalIds, now, shiftClosedAt: null, reasonCode, reasonCodeErrorCode: "POS_CORRECTION_REASON_CODE_INVALID"
+      original: { capturedAt: payment.paidAt || payment.createdAt }, approvalIds, now, shiftClosedAt: null, deviceId: device.id, reasonCode, reasonCodeErrorCode: "POS_CORRECTION_REASON_CODE_INVALID"
     });
     const refundedAfterCents = refundedBeforeCents + amountCents;
     const fullyRefunded = refundedAfterCents === payment.totalCents;

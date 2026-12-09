@@ -290,6 +290,7 @@ test("separate sales paid at the same moment all succeed and add up", async () =
 test("cash refunds need permission, a reason and a key, and keep the original sale", async () => {
   const sale = S.sales[0];
   const cashierTill = await openRegister(S.a, S.cashier, "till-a", 0, S.till.device);
+  S.cashierTill = cashierTill;
   const byCashier = await cashierTill.refund(sale.orderId, 1000);
   assert.equal(byCashier.status, 403, `a cashier without the permission: ${byCashier.status} ${byCashier.json.code}`);
 
@@ -814,4 +815,59 @@ test("Super Admin sets a tenant's purpose, with a reason, a history and an audit
   assert.equal(explained.status, 200);
   assert.equal((await call("GET", `/api/admin/restaurants/${id}/indexing`, { token: S.manager.token })).status, 403);
   assert.equal((await call("GET", `/api/admin/restaurants/doesnotexist/indexing`, { token: S.admin.token })).status, 404);
+});
+
+test("a cashier returns cash only with a manager's PIN, up to the restaurant's cumulative limit", async () => {
+  process.env.POS_PIN_SIGNIN_ENABLED = "true";
+  const cashier = S.cashierTill;
+  assert.ok((await S.till.post("/shifts/clock-in", { cashDrawerId: S.till.device.cashDrawerId, openingCashCents: 20000 })).status < 300);
+  assert.ok((await cashier.post("/shifts/clock-in", { cashDrawerId: S.till.device.cashDrawerId, openingCashCents: 0 })).status < 300);
+  const other = await makeUser("CASHIER", S.a.restaurant.id, "cashier-two");
+  const second = await openRegister(S.a, other, "till-a", 0, S.till.device);
+  const managerStaff = await prisma.restaurantStaff.findUnique({ where: { userId: S.manager.id } });
+  const quote = (await cashier.quote([["seventyFive"]])).json.quote;
+  const sale = (await cashier.pay(quote.id, quote.totalCents)).json;
+  const orderId = sale.orderId || sale.order.id;
+
+  const approve = (amountCents, extra = {}) => cashier.post("/corrections/manager-approvals", { staffId: managerStaff.id, pin: "482173", orderId, kind: "REFUND_PARTIAL", amountCents, ...extra });
+  const refund = (till, amountCents, approvalId) => till.post("/payments/cash/refund", { orderId, amountCents, reason: "Guest returned an item", reasonCode: "CUSTOMER_COMPLAINT", approvalIds: approvalId ? [approvalId] : [] }, { "idempotency-key": randomBytes(16).toString("hex") });
+  const refunds = () => prisma.restaurantRefund.count({ where: { orderPayment: { orderId } } });
+
+  assert.equal((await refund(cashier, 3000)).json.code, "CORRECTION_APPROVAL_REQUIRED", "never alone");
+  assert.equal((await approve(5001)).json.code, "CORRECTION_ABOVE_CASHIER_LIMIT");
+  const first = await approve(3000);
+  assert.equal(first.status, 201, `${first.json.code} ${first.json.error}`);
+  assert.ok(new Date(first.json.expiresAt) - Date.now() <= 5 * 60_000, "short lived");
+  assert.equal((await refund(cashier, 2999, first.json.approvalId)).json.code, "CORRECTION_APPROVAL_REQUIRED", "another amount");
+  assert.equal((await refund(second, 3000, first.json.approvalId)).json.code, "CORRECTION_APPROVAL_REQUIRED", "another cashier");
+  assert.equal(await refunds(), 0);
+  const done = await refund(cashier, 3000, first.json.approvalId);
+  assert.equal(done.status, 201, `${done.json.code} ${done.json.error}`);
+  assert.equal((await refund(cashier, 3000, first.json.approvalId)).status, 403, "single use");
+  const entry = await prisma.financialCorrectionEntry.findFirst({ where: { orderId } });
+  const used = await prisma.financialCorrectionApproval.findUnique({ where: { id: first.json.approvalId } });
+  assert.deepEqual([entry.createdByUserId, used.approverUserId, used.requestedByUserId, used.consumedByEntryId], [S.cashier.id, S.manager.id, S.cashier.id, entry.id], "both people recorded");
+
+  // Two more pieces of the same size by the same manager are separate requests, until the limit.
+  for (const amount of [1000, 1000]) {
+    const next = await approve(amount);
+    assert.equal(next.status, 201, `${next.json.code}`);
+    assert.equal((await refund(cashier, amount, next.json.approvalId)).status, 201);
+  }
+  assert.equal((await approve(1)).json.code, "CORRECTION_ABOVE_CASHIER_LIMIT", "pieces cannot pass the limit");
+  assert.equal((await refund(cashier, 1)).json.code, "CORRECTION_DENIED");
+  assert.equal(await refunds(), 3);
+
+  const limitPath = `/api/restaurants/${S.a.restaurant.id}/pos/corrections/cashier-limit`;
+  const put = (user, limitCents) => call("PUT", limitPath, { token: user.token, body: { limitCents } });
+  assert.equal((await put(S.cashier, 9000)).status, 403);
+  assert.equal((await put(S.manager, 1000)).status, 403);
+  assert.equal((await put(S.managerB, 1000)).status, 403, "another restaurant");
+  assert.equal((await put(S.owner, 9000)).json.code, "CORRECTION_POLICY_OWNER_REQUIRED");
+  const lowered = await put(S.owner, 2000);
+  assert.equal(lowered.status, 200, `${lowered.json.code} ${lowered.json.error}`);
+  assert.equal((await call("GET", limitPath, { token: S.cashier.token, headers: cashier.headers })).json.cashierWithManagerLimitCents, 2000);
+  assert.equal((await approve(1)).json.code, "CORRECTION_ABOVE_CASHIER_LIMIT");
+  const audit = await prisma.auditLog.findFirst({ where: { restaurantId: S.a.restaurant.id, action: "finance.correction.cashier_limit_changed" } });
+  assert.deepEqual([audit.actorUserId, audit.metadataJson.beforeCents, audit.metadataJson.afterCents], [S.owner.id, 5000, 2000]);
 });

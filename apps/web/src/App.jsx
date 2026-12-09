@@ -10023,17 +10023,33 @@ export function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, u
 
   // One key per refund attempt: sending the same amount again after a lost reply cannot refund twice.
   const refundKeysRef = useRef(new Map());
-  async function refundCashSale(order, amountCents, reason, correctionKind = null) {
+  async function refundCashSale(order, amountCents, reason, correctionKind = null, approvalId = null) {
     const attempt = `${order.id}:${amountCents}:${correctionKind || "refund"}:${order.restaurantOrderPayment?.refunds?.length || 0}`;
     if (!refundKeysRef.current.has(attempt)) refundKeysRef.current.set(attempt, globalThis.crypto.randomUUID());
     try {
-      await posApi("/payments/cash/refund", { method: "POST", body: { orderId: order.id, amountCents, reason, reasonCode: correctionKind === "VOID_ENTERED_IN_ERROR" ? "ENTERED_IN_ERROR" : correctionKind === "DUPLICATE_PAYMENT" ? "DUPLICATE_PAYMENT" : "OTHER_WITH_NOTE", ...(correctionKind ? { correctionKind } : {}) }, headers: { "idempotency-key": refundKeysRef.current.get(attempt) } });
+      await posApi("/payments/cash/refund", { method: "POST", body: { orderId: order.id, amountCents, reason, reasonCode: correctionKind === "VOID_ENTERED_IN_ERROR" ? "ENTERED_IN_ERROR" : correctionKind === "DUPLICATE_PAYMENT" ? "DUPLICATE_PAYMENT" : "OTHER_WITH_NOTE", ...(correctionKind ? { correctionKind } : {}), ...(approvalId ? { approvalIds: [approvalId] } : {}) }, headers: { "idempotency-key": refundKeysRef.current.get(attempt) } });
     } catch (posError) {
       return { error: posError?.message || "The refund was not recorded." };
     }
     await Promise.allSettled([loadOrderLists(), refreshPosConfig()]);
     return { error: "" };
   }
+
+  const cashierRefunds = user?.role === "CASHIER" ? {
+    employeeName: user?.name || "Cashier",
+    loadApprovers: async () => (await posApi("/corrections/approvers")).approvers,
+    // Same classification the server applies, so the sign-off matches the refund that follows.
+    async approve({ order, amountCents, kind, reason, staffId, pin }) {
+      const refunds = (order.restaurantOrderPayment?.refunds || []).filter((entry) => ["PENDING", "SUCCEEDED"].includes(entry.status));
+      const operation = kind === "VOID_ENTERED_IN_ERROR" ? "VOID" : !refunds.length && amountCents === order.restaurantOrderPayment.totalCents ? "REFUND_FULL" : "REFUND_PARTIAL";
+      try {
+        const signed = await posApi("/corrections/manager-approvals", { method: "POST", body: { staffId, pin, orderId: order.id, kind: operation, amountCents, note: reason } });
+        return { approvalId: signed.approvalId };
+      } catch (posError) {
+        return { error: posError?.message || "The manager approval was not recorded." };
+      }
+    }
+  } : null;
 
   async function searchPosOrders(orderNumber) {
     const payload = await posApi(`/recent-orders?search=${encodeURIComponent(orderNumber)}`);
@@ -10679,7 +10695,8 @@ export function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, u
           emptyText={orderListMode === "open" ? "No open orders at this location." : "No recent orders at this location."}
           onBack={returnHome}
           onSelect={openOrderReceipt}
-          onRefund={orderListMode === "recent" && (config?.permissions || []).includes("POS_REFUND_CASH") ? refundCashSale : null}
+          onRefund={orderListMode === "recent" && (cashierRefunds || (config?.permissions || []).includes("POS_REFUND_CASH")) ? refundCashSale : null}
+          approval={cashierRefunds}
           onSearch={orderListMode === "recent" && (config?.permissions || []).includes("POS_REFUND_CASH") ? searchPosOrders : null}
         />
       );

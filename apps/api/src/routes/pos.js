@@ -46,7 +46,7 @@ import {
 } from "../services/posService.js";
 import { refundCashPayment } from "../services/cashRefundService.js";
 import { addCorrectionNote, listCorrections } from "../services/financialCorrectionService.js";
-import { approveCorrectionRequest, approveCorrectionWithManagerPin } from "../services/correctionAuthorizationService.js";
+import { approveCorrectionRequest, approveCorrectionWithManagerPin, cashierLimit, registerApprovers, setCashierLimit } from "../services/correctionAuthorizationService.js";
 import { closeBusinessDay, previewBusinessDay } from "../services/businessDayService.js";
 
 const router = express.Router();
@@ -135,6 +135,17 @@ const posPinLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: "Too many POS PIN attempts. Please wait before trying again.", code: "RATE_LIMITED" }
+});
+
+// Per register and employee, so one busy register cannot use up another's approvals. Wrong PINs still lock
+// the manager after five attempts.
+const managerApprovalLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  limit: 20,
+  keyGenerator: (req) => `${req.user?.id}:${req.get("x-loohar-device-id") || ""}`,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many approval requests. Please wait before trying again.", code: "RATE_LIMITED" }
 });
 
 const posOfflineReconcileLimiter = rateLimit({
@@ -581,7 +592,7 @@ router.post("/:restaurantId/pos/corrections/approvals", forbidInSupportSession, 
 });
 
 // The employee at the register asks; a manager types their PIN. The requester is the signed-in employee, never the body.
-router.post("/:restaurantId/pos/corrections/manager-approvals", posPinLimiter, forbidInSupportSession, requirePosSession, async (req, res, next) => {
+router.post("/:restaurantId/pos/corrections/manager-approvals", managerApprovalLimiter, forbidInSupportSession, requirePosSession, async (req, res, next) => {
   try {
     const result = await approveCorrectionWithManagerPin({
       restaurantId: req.resolvedRestaurantId, requester: req.user, staffId: req.body?.staffId, pin: req.body?.pin,
@@ -590,6 +601,31 @@ router.post("/:restaurantId/pos/corrections/manager-approvals", posPinLimiter, f
     });
     res.set("Cache-Control", "no-store");
     res.status(result.replayed ? 200 : 201).json({ approvalId: result.approval.id, expiresAt: result.approval.expiresAt, stepUpVerified: result.approval.stepUpVerified });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get("/:restaurantId/pos/corrections/approvers", posReadLimiter, requirePosSession, async (req, res, next) => {
+  try {
+    res.json(await registerApprovers({ restaurantId: req.resolvedRestaurantId, userId: req.user.id, locationId: req.posSessionDevice.locationId }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get("/:restaurantId/pos/corrections/cashier-limit", posReadLimiter, requirePosSession, async (req, res, next) => {
+  try {
+    res.json(await cashierLimit({ restaurantId: req.resolvedRestaurantId }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// Administration, not a register action: a PIN session is refused because this route is not in its scope.
+router.put("/:restaurantId/pos/corrections/cashier-limit", managerApprovalLimiter, forbidInSupportSession, async (req, res, next) => {
+  try {
+    res.json(await setCashierLimit({ restaurantId: req.resolvedRestaurantId, user: req.user, limitCents: req.body?.limitCents, mfaCode: req.body?.mfaCode }));
   } catch (error) {
     next(error);
   }

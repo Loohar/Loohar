@@ -38,6 +38,7 @@ import {
   quickCashTenderAmounts
 } from "./cashTender.js";
 import { canModifyPosItem, shouldOpenCustomization } from "./customization.js";
+import ManagerApproval from "./ManagerApproval.jsx";
 import { isNativeApp } from "../../shared/nativeApp.js";
 
 function money(cents = 0) {
@@ -700,7 +701,8 @@ function CashRefundPanel({ order, onRefund, onClose }) {
   );
 }
 
-export function PosOrdersScreen({ title, eyebrow, orders, emptyText, onBack, onRecall, onSelect, onRefund = null, onSearch = null }) {
+export function PosOrdersScreen({ title, eyebrow, orders, emptyText, onBack, onRecall, onSelect, onRefund = null, onSearch = null, approval = null }) {
+  const [pending, setPending] = useState(null);
   const [refundOrderId, setRefundOrderId] = useState("");
   const [searchText, setSearchText] = useState("");
   const [found, setFound] = useState(null);
@@ -720,8 +722,26 @@ export function PosOrdersScreen({ title, eyebrow, orders, emptyText, onBack, onR
     }
   }
   async function refund(order, amountCents, reason, kind = null) {
+    // A cashier never refunds alone: ask the manager first, then send the refund with that sign-off.
+    if (approval) {
+      setPending({ order, amountCents, reason, kind });
+      setRefundOrderId("");
+      return "";
+    }
     const result = await onRefund(order, amountCents, reason, kind);
     if (result.error) return result.error;
+    return finished(order, amountCents);
+  }
+  async function approveAndRefund(manager) {
+    const { order, amountCents, reason, kind } = pending;
+    const signed = await approval.approve({ order, amountCents, kind, reason, ...manager });
+    if (signed.error) return signed.error;
+    const result = await onRefund(order, amountCents, reason, kind, signed.approvalId);
+    if (result.error) return result.error;
+    setPending(null);
+    return finished(order, amountCents);
+  }
+  async function finished(order, amountCents) {
     setRefundOrderId("");
     setDone(`${money(amountCents)} refund recorded for ${order.orderNumber}. Hand the customer ${money(amountCents)}.`);
     if (found) setFound(await onSearch(searchText.trim()).catch(() => null));
@@ -739,6 +759,9 @@ export function PosOrdersScreen({ title, eyebrow, orders, emptyText, onBack, onR
       ) : null}
       {searchError ? <div className="pos-alert" role="alert">{searchError}</div> : null}
       {done ? <div className="success-box" role="status">{done}</div> : null}
+      {pending ? <ManagerApproval
+        request={{ orderNumber: pending.order.orderNumber, operation: pending.kind === "VOID_ENTERED_IN_ERROR" ? "Void completed cash sale" : "Cash refund", amount: money(pending.amountCents), paymentMethod: "Cash", employee: approval.employeeName, reason: pending.reason }}
+        loadApprovers={approval.loadApprovers} onApprove={approveAndRefund} onCancel={() => setPending(null)} /> : null}
       {refunding ? <CashRefundPanel key={refunding.id} order={refunding} onRefund={refund} onClose={() => setRefundOrderId("")} /> : null}
       <div className="pos-order-list">
         {listed?.length ? listed.map((order) => <article key={order.id}><div><strong>{order.orderNumber || order.name || "Order"}</strong><span>{order.customer?.name || order.customerJson?.name || "Walk-in guest"} · {order.status || "HELD"}</span><span>{order.createdAt ? new Date(order.createdAt).toLocaleString() : ""}</span></div><strong>{order.totalCents == null ? "" : money(order.totalCents)}</strong>{onRecall ? <button className="button-muted" type="button" onClick={() => onRecall(order)}>Recall</button> : null}{onSelect ? <button className="button-muted" type="button" onClick={() => onSelect(order)}>Open</button> : null}{onRefund && cashRefundableCents(order) > 0 ? <button className="button-muted" type="button" onClick={() => { setDone(""); setRefundOrderId(order.id); }}>Refund cash</button> : null}</article>) : <div className="empty-state"><ReceiptText size={28} /><strong>{found ? "No order with that number at this location." : emptyText}</strong></div>}
