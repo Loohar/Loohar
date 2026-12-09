@@ -46,7 +46,7 @@ import {
 } from "../services/posService.js";
 import { refundCashPayment } from "../services/cashRefundService.js";
 import { addCorrectionNote, listCorrections } from "../services/financialCorrectionService.js";
-import { approveCorrectionRequest, approveCorrectionWithManagerPin, cashierLimit, registerApprovers, setCashierLimit } from "../services/correctionAuthorizationService.js";
+import { approveCorrectionRequest, approveCorrectionWithManagerPin, cashierLimit, cashierLimitForSettings, registerApprovers, setCashierLimit } from "../services/correctionAuthorizationService.js";
 import { closeBusinessDay, previewBusinessDay } from "../services/businessDayService.js";
 
 const router = express.Router();
@@ -617,6 +617,15 @@ router.get("/:restaurantId/pos/corrections/approvers", posReadLimiter, requirePo
 router.get("/:restaurantId/pos/corrections/cashier-limit", posReadLimiter, requirePosSession, async (req, res, next) => {
   try {
     res.json(await cashierLimit({ restaurantId: req.resolvedRestaurantId }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// Settings-page read for managers and owners. Not in the PIN session scope, so a register PIN cannot reach it.
+router.get("/:restaurantId/pos/corrections/cashier-limit/settings", posReadLimiter, async (req, res, next) => {
+  try {
+    res.json(await cashierLimitForSettings({ restaurantId: req.resolvedRestaurantId, user: req.user }));
   } catch (error) {
     next(error);
   }

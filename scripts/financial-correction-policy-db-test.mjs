@@ -322,3 +322,46 @@ test("business day close: reconciles, blocks on open drawers and pending refunds
   assert.deepEqual([ack.close.discrepancyCents, ack.close.acknowledgedByUserId], [700, S.gOwner.id]);
   void pay;
 });
+
+test("cashier limit settings: managers read it, owners change it with an audit entry, cashiers and other restaurants are refused", async () => {
+  const url = (r, suffix = "") => `/api/restaurants/${r.restaurant.id}/pos/corrections/cashier-limit${suffix}`;
+  const cashier = await makeUser("CASHIER", S.f.restaurant.id, "cashier-f");
+  const read = (r, user) => call("GET", url(r, "/settings"), { token: user.token });
+  const standing = await read(S.f, S.fMgr);
+  assert.deepEqual([standing.status, standing.json.cashierWithManagerLimitCents], [200, 5000], "the standard limit is $50 until it is changed");
+  assert.equal((await read(S.f, cashier)).json.code, "CORRECTION_POLICY_ROLE_DENIED", "a cashier cannot open the settings read");
+  const other = await read(S.f, S.gOwner);
+  assert.ok([401, 403, 404].includes(other.status), `another restaurant's owner is refused: ${other.status}`);
+  assert.equal(other.json.cashierWithManagerLimitCents, undefined);
+
+  const put = (r, user, body) => call("PUT", url(r), { token: user.token, body });
+  assert.equal((await put(S.f, S.fMgr, { limitCents: 1000 })).json.code, "CORRECTION_POLICY_ROLE_DENIED", "a manager may view but not change the limit");
+  assert.equal((await put(S.f, cashier, { limitCents: 1000 })).json.code, "CORRECTION_POLICY_ROLE_DENIED");
+  const crossPut = await put(S.f, S.gOwner, { limitCents: 1000 });
+  assert.ok([401, 403, 404].includes(crossPut.status), `another restaurant's owner cannot change it: ${crossPut.status}`);
+  assert.equal((await put(S.f, S.fOwner, { limitCents: -1 })).json.code, "CORRECTION_AMOUNT_INVALID");
+  assert.equal((await put(S.f, S.fOwner, { limitCents: 12.5 })).json.code, "CORRECTION_AMOUNT_INVALID");
+  assert.equal((await read(S.f, S.fMgr)).json.cashierWithManagerLimitCents, 5000, "refusals changed nothing");
+
+  const changed = await put(S.f, S.fOwner, { limitCents: 3000 });
+  assert.equal(changed.status, 200, changed.json.code);
+  assert.equal((await read(S.f, S.fMgr)).json.cashierWithManagerLimitCents, 3000);
+  assert.equal((await read(S.g, S.gOwner)).json.cashierWithManagerLimitCents, 5000, "the other restaurant keeps its own limit");
+  const audit = await prisma.auditLog.findFirst({ where: { restaurantId: S.f.restaurant.id, action: "finance.correction.cashier_limit_changed" }, orderBy: { createdAt: "desc" } });
+  assert.deepEqual([audit.actorUserId, audit.metadataJson.beforeCents, audit.metadataJson.afterCents], [S.fOwner.id, 5000, 3000]);
+  assert.equal(await put(S.f, S.fOwner, { limitCents: 5000 }).then((r) => r.status), 200, "restored for later tests");
+});
+
+test("business day close over HTTP: a cashier and another restaurant cannot close or preview a day", async () => {
+  const day = "2026-03-09";
+  const path = (r, suffix = "") => `/api/restaurants/${r.restaurant.id}/pos/business-day/${day}${suffix}`;
+  const cross = await call("POST", path(S.f, "/close"), { token: S.gOwner.token, body: {} });
+  assert.ok([401, 403, 404].includes(cross.status), `close from another restaurant: ${cross.status}`);
+  assert.equal((await call("GET", path(S.f), { token: S.gOwner.token })).json.totals, undefined);
+  assert.equal(await prisma.businessDayClose.count({ where: { restaurantId: S.f.restaurant.id, businessDate: new Date(`${day}T00:00:00Z`) } }), 0);
+  const cashier = await makeUser("CASHIER", S.f.restaurant.id, "cashier-f2");
+  const till = await openRegister(S.f, cashier, "till-f", 0, S.fMgrTill.device);
+  const denied = await till.post(`/business-day/${day}/close`, {});
+  assert.deepEqual([denied.status, denied.json.code], [403, "BUSINESS_DAY_ROLE_DENIED"]);
+  assert.equal(await prisma.businessDayClose.count({ where: { restaurantId: S.f.restaurant.id, businessDate: new Date(`${day}T00:00:00Z`) } }), 0);
+});

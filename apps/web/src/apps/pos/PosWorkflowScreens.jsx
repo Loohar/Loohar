@@ -155,7 +155,7 @@ export function CashierPinScreen({ pin, setPin, error, lockedUntil, saving, onSu
   );
 }
 
-export function RegisterHomeScreen({ restaurant, device, shift, heldCount, openCount, recentCount, onNewOrder, onHeld, onOpen, onRecent, onReprint, onShift, onSettings, onManager, onLock, offline = false, pendingSyncCount = 0, syncing = false, reviewCount = 0, onOfflineReview = null, taxSetupMissing = false }) {
+export function RegisterHomeScreen({ restaurant, device, shift, heldCount, openCount, recentCount, onNewOrder, onHeld, onOpen, onRecent, onReprint, onShift, onSettings, onManager, onDayClose = null, onLock, offline = false, pendingSyncCount = 0, syncing = false, reviewCount = 0, onOfflineReview = null, taxSetupMissing = false }) {
   const shiftOpen = shift?.status === "OPEN";
   const actions = [
     { label: "New order", detail: "Start dine-in, takeout, delivery, or walk-in service.", icon: ShoppingBag, action: onNewOrder, primary: true },
@@ -167,6 +167,7 @@ export function RegisterHomeScreen({ restaurant, device, shift, heldCount, openC
     ...(onOfflineReview && reviewCount > 0
       ? [{ label: "Offline sales to review", detail: `${reviewCount} need${reviewCount === 1 ? "s" : ""} a manager`, icon: WifiOff, action: onOfflineReview }]
       : []),
+    ...(onDayClose ? [{ label: "End of day", detail: "Review and close a business day", icon: Clock, action: onDayClose, disabled: offline }] : []),
     { label: "Register settings", detail: device?.name || "Configure register", icon: MonitorCog, action: onSettings, disabled: offline },
     { label: "Manager actions", detail: "Protected controls", icon: LockKeyhole, action: onManager, disabled: offline }
   ];

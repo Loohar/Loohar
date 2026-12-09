@@ -162,6 +162,15 @@ export async function cashierLimit({ restaurantId, client = prisma }) {
   return { cashierWithManagerLimitCents: (await loadPolicy(client, restaurantId)).cashierWithManagerLimitCents };
 }
 
+// The settings page reads the limit with a full sign-in, not a register session. A cashier does not need it there.
+export async function cashierLimitForSettings({ restaurantId, user, client = prisma }) {
+  const role = policyRoleFor(user?.role);
+  if ((role !== "MANAGER" && role !== "OWNER") || user.restaurantId !== restaurantId) {
+    throw httpError("Only a manager or owner can view this setting.", 403, { code: "CORRECTION_POLICY_ROLE_DENIED" });
+  }
+  return cashierLimit({ restaurantId, client });
+}
+
 // Needs a full sign-in with a fresh MFA check. A limit above the default lets a manager's PIN cover what a
 // manager cannot do alone, so only an owner may set that.
 export async function setCashierLimit({ restaurantId, user, limitCents, mfaCode = null, now = new Date() }) {

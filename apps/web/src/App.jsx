@@ -63,6 +63,9 @@ import {
 import AdminFinancials from "./apps/admin/AdminFinancials.jsx";
 import AdminSecurityCenter from "./apps/admin/AdminSecurityCenter.jsx";
 import DeviceManagement from "./apps/restaurant/DeviceManagement.jsx";
+import CashierLimit from "./apps/restaurant/CashierLimit.jsx";
+import DayCloseScreen from "./apps/pos/DayCloseScreen.jsx";
+import { canCloseBusinessDay } from "./apps/pos/dayClose.js";
 import { cashTenderInputToCents, cashTenderSummary } from "./apps/pos/cashTender.js";
 import { filterPosMenuItems, preparePosMenuItems } from "./apps/pos/menuPerformance.js";
 import {
@@ -10516,6 +10519,7 @@ export function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, u
           onOfflineReview={() => dispatchWorkflow({ type: POS_EVENT.VIEW_OFFLINE_REVIEW })}
           onSettings={() => dispatchWorkflow({ type: POS_EVENT.VIEW_SETTINGS })}
           onManager={() => dispatchWorkflow({ type: POS_EVENT.VIEW_SETTINGS })}
+          onDayClose={canCloseBusinessDay(user?.role) ? () => dispatchWorkflow({ type: POS_EVENT.VIEW_DAY_CLOSE }) : null}
           onLock={lockRegister}
           offline={offlineMode}
           pendingSyncCount={pendingOfflineCount}
@@ -10711,6 +10715,17 @@ export function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, u
           saving={savingAction}
           onOpen={openRegisterShift}
           onClose={closeRegisterShift}
+          onBack={returnHome}
+        />
+      );
+      break;
+    case POS_WORKFLOW.DAY_CLOSE:
+      workflowScreen = (
+        <DayCloseScreen
+          role={user?.role}
+          locationId={activeDevice?.locationId || null}
+          loadPreview={(date, location) => posApi(`/business-day/${encodeURIComponent(date)}${location ? `?locationId=${encodeURIComponent(location)}` : ""}`)}
+          closeDay={(date, body) => posApi(`/business-day/${encodeURIComponent(date)}/close`, { method: "POST", body })}
           onBack={returnHome}
         />
       );
@@ -14275,6 +14290,7 @@ function RestaurantApp({ apiOnline, apiMode, authReady, token, user, initialSlug
           </div>
           <a className="button-primary mt-4" href={`${restaurantBasePath}/pos`}><CreditCard size={16} />Open POS</a>
           {!hasLock("POS_REGISTER") ? <DeviceManagement apiOnline={apiOnline} token={token} restaurantId={restaurantId} canManage={["TENANT_OWNER", "RESTAURANT_OWNER", "RESTAURANT_ADMIN"].includes(user?.role)} /> : null}
+          {!hasLock("POS_REGISTER") && ["TENANT_OWNER", "RESTAURANT_OWNER", "RESTAURANT_ADMIN", "RESTAURANT_MANAGER"].includes(user?.role) ? <CashierLimit apiOnline={apiOnline} token={token} restaurantId={restaurantId} role={user?.role} /> : null}
         </div>
         ) : null}
         {showSettingsSection("integrations") ? (
