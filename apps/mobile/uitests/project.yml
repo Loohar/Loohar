@@ -39,3 +39,8 @@ schemes:
         - LooharUITests
       environmentVariables:
         LOOHAR_APP_BUNDLE_ID: ${LOOHAR_APP_BUNDLE_ID}
+        # Local disposable database only. See LooharRegisterTests.
+        LOOHAR_ACTIVATION_CODE: ${LOOHAR_ACTIVATION_CODE}
+        LOOHAR_PIN_FIRST: ${LOOHAR_PIN_FIRST}
+        LOOHAR_PIN_SECOND: ${LOOHAR_PIN_SECOND}
+        LOOHAR_SHOT_DIR: ${LOOHAR_SHOT_DIR}

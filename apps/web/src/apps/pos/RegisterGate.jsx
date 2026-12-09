@@ -88,8 +88,8 @@ export default function RegisterGate({ children }) {
 
   if (session) {
     return (
-      <div className="pos-kiosk-shell">
-        <header className="flex items-center justify-between gap-3 border-b border-slate-200 bg-white px-3 py-2" style={{ paddingTop: "max(0.5rem, env(safe-area-inset-top))" }}>
+      <div className="pos-kiosk-shell pos-register-shell">
+        <header className="flex items-center justify-between gap-3 border-b border-slate-200 bg-white px-3 py-2">
           <strong className="truncate">{session.employee.name}</strong>
           <button className="button-muted shrink-0" type="button" onClick={() => lock()}>Switch or lock</button>
         </header>
