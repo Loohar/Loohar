@@ -73,3 +73,12 @@ Status: **contained and verified; open until criteria 1 and 2 close.**
 **Fix (branch `loohar-credential-safety-v01`).** The administrator generator and the API suite keep passwords and two-step keys in the macOS Keychain; the file on disk lists addresses and roles only; loaded values print as `[secret]`. `scripts/credential-leak-test.mjs` runs in `npm test`.
 **Follow-up (same branch).** The browser-account, expiry-account and restaurant-owner generators and their consumers now use the Keychain; no script reads or writes a plaintext account, two-step key or access link file. These scripts were checked locally only and have not been run against staging since the change. The signed-in mobile UI test now skips, because its harness cannot pass secrets to Xcode without writing them to disk.
 **Still open.** Existing plaintext files have not been deleted (needs owner approval; see `PLAINTEXT_CREDENTIAL_FILE_CLEANUP_PLAN.md`).
+
+
+## INC-2026-12-08-02: PIN sessions would have survived a rollback with full privileges (found before deployment)
+
+- Status: closed for the undeployed candidate. No environment was ever exposed.
+- Finding: candidate `a2450e9` signed 12-hour PIN tokens with the ordinary key. An older server has no PIN scope check, so after a rollback an owner PIN token had full owner access. The package listed only a manual revocation step.
+- Raised by: the owner's rollback gate. Confirmed by running `4c4f0fe` against an `a2450e9` token (HTTP 200).
+- Fix: `327ef93` (separate derived signing key, sign-in switch off by default, session-ending command, rehearsal). Same rehearsal now returns 401.
+- Rule: any new restricted session type must be unverifiable by server versions that do not enforce its limits.

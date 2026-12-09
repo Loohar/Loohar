@@ -5995,3 +5995,40 @@ html.loohar-native body::before {
 .loohar-update-notice a { background: #00D9FF; color: #06121f; }
 .loohar-update-notice button { background: transparent; color: #9CA3AF; }
 .loohar-update-notice button:hover { color: #F8FAFC; }
+
+/* iOS zooms the page when a focused field is under 16px and stays zoomed, which cuts off the screen. */
+@supports (-webkit-touch-callout: none) {
+  input,
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}
+
+/* The native body already clears the status bar, so the register header must not clear it again. */
+html.loohar-native .pos-register-shell .pos-workflow-topline {
+  min-height: 3.5rem;
+  padding-top: 0.35rem;
+}
+
+/* The employee bar with Switch or lock stays on screen; only the register under it scrolls. */
+.pos-register-shell {
+  position: fixed !important;
+  top: env(safe-area-inset-top);
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0 !important;
+}
+
+.pos-register-shell > header {
+  flex: none;
+}
+
+.pos-register-shell > main {
+  flex: 1;
+  min-height: 0 !important;
+  overflow-y: auto;
+}

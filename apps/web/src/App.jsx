@@ -30,6 +30,7 @@ import {
   X
 } from "lucide-react";
 import { createContext, lazy, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
+import { posRegisterDrawer } from "./apps/pos/registerDrawer.js";
 import {
   POS_EVENT,
   POS_WORKFLOW,
@@ -8300,7 +8301,7 @@ function RestaurantDashboardPage({ children }) {
   return <div className="restaurant-owner-page restaurant-owner-page-dashboard">{children}</div>;
 }
 
-function posDeviceFingerprint() {
+export function posDeviceFingerprint() {
   if (typeof window === "undefined") return "";
   const storageKey = "loohar-pos-device-fingerprint";
   const existing = window.localStorage.getItem(storageKey);
@@ -8604,9 +8605,11 @@ function RestaurantKioskShell({ apiOnline, apiMode, authReady, token, user, rest
   );
 }
 
-function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, user, restaurantId, restaurantSlug, profile = {}, kioskOnly = false }) {
+export function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, user, restaurantId, restaurantSlug, profile = {}, kioskOnly = false, pinRegister = null }) {
   const restaurantKey = restaurantSlug || profile.slug || user?.restaurantSlug || restaurantId;
   const posBasePath = restaurantKey ? `/api/restaurants/${restaurantKey}/pos` : "";
+  // On a PIN register an unsent cart belongs to the employee who built it; switching never hands it over.
+  const draftKey = pinRegister ? `${restaurantKey}:${pinRegister.employee.id}` : restaurantKey;
   const deviceStorageKey = restaurantKey ? `loohar-pos-device-id:${restaurantKey}` : "loohar-pos-device-id";
   const subscriptionHref = restaurantKey ? `/restaurant/${restaurantKey}/settings/subscription` : "/restaurant/settings/subscription";
   const ownerOperator = posCanManageSubscription(user);
@@ -8674,7 +8677,7 @@ function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, user, re
   const [offlineReviewNote, setOfflineReviewNote] = useState("");
   const [offlineReviewSelectedId, setOfflineReviewSelectedId] = useState("");
   const [offlineSyncing, setOfflineSyncing] = useState(false);
-  const [posSessionActive, setPosSessionActive] = useState(false);
+  const [posSessionActive, setPosSessionActive] = useState(Boolean(pinRegister));
   const inflightLoadRef = useRef(null);
   const startupAbortRef = useRef(null);
   const inflightConfigRefreshRef = useRef(null);
@@ -8695,7 +8698,7 @@ function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, user, re
   const acceptedPosMenuSequenceRef = useRef(0);
   const loadedOnceRef = useRef(false);
   const inactivityTimerRef = useRef(null);
-  const posSessionTokenRef = useRef("");
+  const posSessionTokenRef = useRef(pinRegister?.posSessionToken || "");
   const cashPaymentInFlightRef = useRef(false);
   const unconfirmedCashSaleRef = useRef("");
   const offlineSyncInFlightRef = useRef(null);
@@ -8706,7 +8709,7 @@ function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, user, re
     setDeviceIdentityReady(false);
     setFingerprint(posDeviceFingerprint());
     if (typeof window !== "undefined") {
-      setDeviceId(window.localStorage.getItem(deviceStorageKey) || "");
+      setDeviceId(pinRegister?.deviceId || window.localStorage.getItem(deviceStorageKey) || "");
     }
     setLastKnownRegister(loadPosRegisterSnapshot(restaurantKey));
     setDeviceIdentityReady(true);
@@ -8797,7 +8800,18 @@ function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, user, re
     setPosSessionActive(Boolean(value));
   }
 
+  // The employee already proved their PIN to reach this screen, so the register does not ask twice.
+  useEffect(() => {
+    if (!pinRegister) return;
+    if (workflow.value === POS_WORKFLOW.LOCKED) dispatchWorkflow({ type: POS_EVENT.BEGIN_UNLOCK });
+    else if (workflow.value === POS_WORKFLOW.CASHIER_AUTHENTICATION) dispatchWorkflow({ type: POS_EVENT.UNLOCK_SUCCESS, payload: { unlockedBy: pinRegister.employee, unlockedAt: new Date().toISOString() } });
+  }, [workflow.value]);
+
   function lockRegister() {
+    if (pinRegister) {
+      pinRegister.onLock();
+      return;
+    }
     rememberPosSession("");
     setCashierPin("");
     dispatchWorkflow({ type: POS_EVENT.LOCK });
@@ -8819,7 +8833,7 @@ function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, user, re
         }
       });
     } catch (posError) {
-      if (String(posError?.payload?.code || posError?.code || "").startsWith("POS_SESSION_")) {
+      if (/^(POS_SESSION_|AUTH_PIN_SESSION_LOCKED|AUTH_PIN_DEVICE_REVOKED|AUTH_SESSION_|AUTH_PIN_SIGN_IN_DISABLED)/.test(String(posError?.payload?.code || posError?.code || ""))) {
         lockRegister();
       }
       throw posError;
@@ -9268,7 +9282,7 @@ function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, user, re
   }, []);
 
   useEffect(() => {
-    const draft = loadPosOrderDraft(restaurantKey);
+    const draft = loadPosOrderDraft(draftKey);
     if (!draft) return;
     setCart((draft.cart || []).map(canonicalizePosCartLine));
     setCustomer(normalizePosCustomer(draft.customer));
@@ -9280,10 +9294,10 @@ function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, user, re
 
   useEffect(() => {
     if (!cart.length) {
-      clearPosOrderDraft(restaurantKey);
+      clearPosOrderDraft(draftKey);
       return;
     }
-    savePosOrderDraft(restaurantKey, { cart, customer, orderType, notes, locationId, tableNumber });
+    savePosOrderDraft(draftKey, { cart, customer, orderType, notes, locationId, tableNumber });
   }, [cart, customer, orderType, notes, locationId, tableNumber, restaurantKey]);
 
   useEffect(() => {
@@ -9347,8 +9361,8 @@ function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, user, re
   }, [categoriesForRegister, selectedCategory]);
   const activeDevice = config?.device;
   const activeShift = config?.shift;
-  const firstCashDrawer = config?.cashDrawers?.[0];
-  const currentCashDrawer = config?.cashDrawers?.find((drawer) => drawer.id === activeShift?.cashDrawerId) || firstCashDrawer;
+  // Only this register's drawer: the open shift's, or the assigned one. Never another register's.
+  const currentCashDrawer = posRegisterDrawer(config);
   const offlineCashReady = Boolean(
     (!apiOnline || connectionFailed)
     && posSessionActive
@@ -9395,7 +9409,9 @@ function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, user, re
       ? "Cash is allowed only on a main terminal."
       : !activeShift
         ? "Open a shift before accepting cash."
-      : currentCashDrawer?.status !== "OPEN"
+      : !currentCashDrawer
+      ? "No cash drawer is assigned to this register."
+      : currentCashDrawer.status !== "OPEN"
       ? "Open cash drawer required."
       : (!apiOnline || connectionFailed) && !offlineCashReady
         ? "Offline sales are unavailable until this register completes its first online setup."
@@ -10066,7 +10082,7 @@ function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, user, re
     setModifierSelections({});
     setModifierInstructions("");
     setModifierError("");
-    clearPosOrderDraft(restaurantKey);
+    clearPosOrderDraft(draftKey);
   }
 
   function payCurrentOrder() {
@@ -10754,7 +10770,7 @@ function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, user, re
           <span className="pos-workflow-shift-label">{connectionDisplay.shiftLabel}</span>
         </div>
         <div className="pos-workflow-topline-actions">
-          {!kioskLocked ? <a className="icon-button pos-mobile-dashboard-link" href={restaurantDashboardHref} aria-label="Return to restaurant dashboard"><LayoutDashboard size={18} /></a> : null}
+          {!pinRegister && !kioskLocked ? <a className="icon-button pos-mobile-dashboard-link" href={restaurantDashboardHref} aria-label="Return to restaurant dashboard"><LayoutDashboard size={18} /></a> : null}
           {showRegisterControl ? (
             <button
               className="icon-button"

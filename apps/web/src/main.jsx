@@ -2,7 +2,8 @@ import React from "react";
 import { createRoot } from "react-dom/client";
 import App, { NativeUpdateNotice, SupportSessionBanner } from "./App.jsx";
 import { attachSecureStore, memoryOnlySecureStore } from "./shared/browserStorage.js";
-import { ensureNativeStartPath, isNativeApp } from "./shared/nativeApp.js";
+import { ensureNativeStartPath, isNativeApp, NATIVE_APP } from "./shared/nativeApp.js";
+import RegisterGate from "./apps/pos/RegisterGate.jsx";
 import StepUpDialog from "./apps/admin/StepUpDialog.jsx";
 import StagingBanner from "./shared/StagingBanner.jsx";
 import "./styles/index.css";
@@ -10,7 +11,7 @@ import "./styles/index.css";
 function renderApp() {
   createRoot(document.getElementById("root")).render(
     <React.StrictMode>
-      <App />
+      {isNativeApp() && NATIVE_APP === "pos" ? <RegisterGate><App /></RegisterGate> : <App />}
       {/* Outside App so it survives every route and never depends on which surface is showing. */}
       <NativeUpdateNotice />
       <SupportSessionBanner />
