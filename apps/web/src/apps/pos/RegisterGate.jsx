@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { RestaurantPosWorkspace } from "../../App.jsx";
 import { API_URL } from "../../lib/api.js";
+import RegisterSetup from "./RegisterSetup.jsx";
 import { activatedCredential, createRegisterClient, forgetActivation } from "./registerDevice.js";
 
 const client = createRegisterClient({ apiUrl: API_URL });
@@ -76,7 +77,14 @@ export default function RegisterGate({ children }) {
     };
   }, [session, lock]);
 
-  if (mode === "password") return children;
+  if (mode === "password") {
+    return (
+      <>
+        {children}
+        {activatedCredential() ? null : <RegisterSetup client={client} onDone={() => { setMode("staff"); loadStaff(); }} />}
+      </>
+    );
+  }
 
   if (session) {
     return (
@@ -111,12 +119,12 @@ export default function RegisterGate({ children }) {
       {mode === "activate" ? (
         <form className="panel flex flex-col gap-3" onSubmit={(event) => { event.preventDefault(); run(async () => { await client.activate(code); setCode(""); setMode("staff"); await loadStaff(); }); }}>
           <h2 className="font-bold">Activate this register</h2>
-          <p className="text-sm">The register must already be set up for your restaurant (a new one: sign in with email below and choose Register this device). Then, in the back office under Devices, create an activation code for it.</p>
+          <p className="text-sm">New register: a manager signs in below and chooses Set up this device. Replacing a device: enter the activation code created for that register in the back office.</p>
           <label className="text-sm">Activation code
             <input className="input" value={code} onChange={(event) => setCode(event.target.value)} autoCapitalize="characters" autoComplete="off" required />
           </label>
           <button className="button-primary" type="submit" disabled={busy}>Activate</button>
-          <button className="button-muted" type="button" onClick={() => setMode("password")}>Sign in with email instead</button>
+          <button className="button-muted" type="button" onClick={() => setMode("password")}>Manager sign-in to set up a new register</button>
         </form>
       ) : !person ? (
         <section className="flex flex-col gap-2">

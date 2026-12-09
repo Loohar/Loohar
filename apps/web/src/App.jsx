@@ -30,6 +30,7 @@ import {
   X
 } from "lucide-react";
 import { createContext, lazy, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
+import { posRegisterDrawer } from "./apps/pos/registerDrawer.js";
 import {
   POS_EVENT,
   POS_WORKFLOW,
@@ -8300,7 +8301,7 @@ function RestaurantDashboardPage({ children }) {
   return <div className="restaurant-owner-page restaurant-owner-page-dashboard">{children}</div>;
 }
 
-function posDeviceFingerprint() {
+export function posDeviceFingerprint() {
   if (typeof window === "undefined") return "";
   const storageKey = "loohar-pos-device-fingerprint";
   const existing = window.localStorage.getItem(storageKey);
@@ -9360,8 +9361,8 @@ export function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, u
   }, [categoriesForRegister, selectedCategory]);
   const activeDevice = config?.device;
   const activeShift = config?.shift;
-  const firstCashDrawer = config?.cashDrawers?.[0];
-  const currentCashDrawer = config?.cashDrawers?.find((drawer) => drawer.id === activeShift?.cashDrawerId) || firstCashDrawer;
+  // Only this register's drawer: the open shift's, or the assigned one. Never another register's.
+  const currentCashDrawer = posRegisterDrawer(config);
   const offlineCashReady = Boolean(
     (!apiOnline || connectionFailed)
     && posSessionActive
@@ -9408,7 +9409,9 @@ export function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, u
       ? "Cash is allowed only on a main terminal."
       : !activeShift
         ? "Open a shift before accepting cash."
-      : currentCashDrawer?.status !== "OPEN"
+      : !currentCashDrawer
+      ? "No cash drawer is assigned to this register."
+      : currentCashDrawer.status !== "OPEN"
       ? "Open cash drawer required."
       : (!apiOnline || connectionFailed) && !offlineCashReady
         ? "Offline sales are unavailable until this register completes its first online setup."

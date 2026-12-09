@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { attachSecureStore, authStorage } from "../apps/web/src/shared/browserStorage.js";
+import { posRegisterDrawer } from "../apps/web/src/apps/pos/registerDrawer.js";
 import { createRegisterClient } from "../apps/web/src/apps/pos/registerDevice.js";
 
 const keystore = new Map();
@@ -32,4 +33,32 @@ test("activation, PIN sign-in and lock keep the two credentials apart", async ()
   assert.equal(keystore.has("accessToken"), false);
   assert.equal(keystore.get("deviceCredential"), "device-secret", "locking keeps the register activated");
   assert.equal(keystore.has("refreshToken"), false);
+});
+
+test("manager setup creates, tags and activates a register, then signs the manager out", async () => {
+  calls.length = 0;
+  replies["/api/restaurants/r1/pos/devices"] = { device: { id: "d2" } };
+  replies["/api/restaurants/r1/pos/devices/d2/assignment"] = {};
+  replies["/api/restaurants/r1/pos/devices/d2/enrolment-code"] = { code: "ABCD-EFGH-JKLM" };
+  replies["/api/auth/logout"] = {};
+  keystore.set("accessToken", "manager-token");
+  await client.setUp({ token: "manager-token", refreshToken: "manager-refresh", restaurantId: "r1", fingerprint: "browser-x", name: "Front", locationId: "l1", assetTag: " A-7 ", deviceType: "MAIN_TERMINAL" });
+  assert.deepEqual(calls.map((c) => c.path), [
+    "/api/restaurants/r1/pos/devices",
+    "/api/restaurants/r1/pos/devices/d2/assignment",
+    "/api/restaurants/r1/pos/devices/d2/enrolment-code",
+    "/api/auth/logout",
+    "/api/device/enrol"
+  ]);
+  assert.equal(calls[0].headers["x-loohar-device-fingerprint"], "browser-x");
+  assert.equal(calls.at(-1).headers.Authorization, undefined);
+  assert.equal(keystore.has("accessToken"), false);
+  assert.equal(keystore.get("deviceCredential"), "device-secret");
+});
+
+test("a register only ever shows its own cash drawer", () => {
+  const cashDrawers = [{ id: "other", status: "OPEN" }, { id: "mine", status: "CLOSED" }];
+  assert.equal(posRegisterDrawer({ cashDrawers, device: {} }), null);
+  assert.equal(posRegisterDrawer({ cashDrawers, device: { cashDrawerId: "mine" } }).id, "mine");
+  assert.equal(posRegisterDrawer({ cashDrawers, device: { cashDrawerId: "mine" }, shift: { cashDrawerId: null } }), null);
 });

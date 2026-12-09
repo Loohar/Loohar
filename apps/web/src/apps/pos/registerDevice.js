@@ -10,13 +10,14 @@ export const forgetActivation = () => authStorage.removeItem(KEY);
 
 export function createRegisterClient({ apiUrl, fetchImpl = (...args) => fetch(...args) }) {
   const base = String(apiUrl || "").replace(/\/+$/, "").replace(/\/api$/, "");
-  async function call(path, { method = "GET", body, token, credential = activatedCredential() } = {}) {
+  async function call(path, { method = "GET", body, token, headers = {}, credential = activatedCredential() } = {}) {
     const response = await fetchImpl(`${base}${path}`, {
       method,
       cache: "no-store",
       headers: {
         "Content-Type": "application/json",
-        ...(token ? { Authorization: `Bearer ${token}` } : credential ? { "x-loohar-device-credential": credential } : {})
+        ...(token ? { Authorization: `Bearer ${token}` } : credential ? { "x-loohar-device-credential": credential } : {}),
+        ...headers
       },
       ...(body ? { body: JSON.stringify(body) } : {})
     });
@@ -25,7 +26,7 @@ export function createRegisterClient({ apiUrl, fetchImpl = (...args) => fetch(..
     return payload;
   }
 
-  return {
+  const api = {
     async activate(code) {
       const out = await call("/api/device/enrol", { method: "POST", credential: "", body: { code: String(code || "").trim() } });
       // Whoever was signed in on this device before activation is signed out.
@@ -45,6 +46,21 @@ export function createRegisterClient({ apiUrl, fetchImpl = (...args) => fetch(..
     async lock() {
       clearSession("register_locked", { emit: false });
       if (activatedCredential()) await call("/api/device/staff-session/lock", { method: "POST", body: {} }).catch(() => {});
+    },
+    locations: ({ token, restaurantId }) => call(`/api/restaurants/${restaurantId}/locations`, { token }),
+    // One manager sign-in creates the register, activates this device and signs the manager out. The server
+    // decides who may do it. Safe to retry: the same device fingerprint updates the same register.
+    async setUp({ token, refreshToken, restaurantId, fingerprint, name, locationId, assetTag, deviceType }) {
+      const base = `/api/restaurants/${restaurantId}/pos/devices`;
+      const headers = { "x-loohar-device-fingerprint": fingerprint };
+      const { device } = await call(base, { method: "POST", token, headers, body: { name, deviceType, locationId: locationId || null, status: "ACTIVE" } });
+      // A tag already used elsewhere stops setup here with the server's reason; the manager corrects it and retries.
+      if (assetTag?.trim()) await call(`${base}/${device.id}/assignment`, { method: "PATCH", token, headers, body: { assetTag: assetTag.trim() } });
+      const { code } = await call(`${base}/${device.id}/enrolment-code`, { method: "POST", token, headers, body: {} });
+      await call("/api/auth/logout", { method: "POST", token, body: { refreshToken } }).catch(() => {});
+      await api.activate(code);
+      return device;
     }
   };
+  return api;
 }
