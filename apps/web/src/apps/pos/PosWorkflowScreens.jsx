@@ -674,7 +674,7 @@ function CashRefundPanel({ order, onRefund, onClose }) {
     if (failure) setError(failure);
   }
   return (
-    <form className="pos-reader-settings pos-refund-form" onSubmit={submit} aria-label={`Cash refund for ${order.orderNumber}`}>
+    <form className="pos-reader-settings pos-refund-form" onSubmit={submit} aria-label={`Cash refund for ${order.orderNumber}`} data-testid="refund-form">
       <div>
         <strong>Cash refund · {order.orderNumber}</strong>
         <span>Paid {money(order.restaurantOrderPayment.totalCents)}. Up to {money(remaining)} can still be refunded. The original sale is kept.</span>
@@ -687,14 +687,14 @@ function CashRefundPanel({ order, onRefund, onClose }) {
         </select>
       </label>
       {kind ? <small>The whole sale, {money(remaining)}, is returned and recorded as a correction.</small> : null}
-      <label><span>Refund amount</span><input type="number" inputMode="decimal" min="0.01" step="0.01" value={kind ? (remaining / 100).toFixed(2) : amount} disabled={Boolean(kind)} onChange={(event) => setAmount(event.target.value)} aria-label="Refund amount" /></label>
+      <label><span>Refund amount</span><input type="number" inputMode="decimal" min="0.01" step="0.01" value={kind ? (remaining / 100).toFixed(2) : amount} disabled={Boolean(kind)} onChange={(event) => setAmount(event.target.value)} aria-label="Refund amount" data-testid="refund-amount" /></label>
       <button className="button-muted" type="button" disabled={Boolean(kind)} onClick={() => setAmount((remaining / 100).toFixed(2))}>Use full {money(remaining)}</button>
-      <label><span>Reason</span><input value={reason} maxLength={500} onChange={(event) => setReason(event.target.value)} aria-label="Refund reason" placeholder="e.g. item returned" /></label>
-      <label className="checkbox-row"><input type="checkbox" checked={handedBack} onChange={(event) => setHandedBack(event.target.checked)} /><span>I am handing this cash to the customer from the drawer</span></label>
+      <label><span>Reason</span><input value={reason} maxLength={500} onChange={(event) => setReason(event.target.value)} aria-label="Refund reason" placeholder="e.g. item returned" data-testid="refund-reason" /></label>
+      <label className="checkbox-row"><input type="checkbox" data-testid="refund-handed-back" checked={handedBack} onChange={(event) => setHandedBack(event.target.checked)} /><span>I am handing this cash to the customer from the drawer</span></label>
       {cents > remaining ? <small className="pos-cash-disabled-reason">That is more than can still be refunded.</small> : null}
       {error ? <div className="pos-alert" role="alert">{error}</div> : null}
       <div className="pos-workflow-actions">
-        <button className="button-danger" type="submit" disabled={!ready}>{busy ? "Recording..." : cents > 0 ? `Refund ${money(cents)}` : "Refund"}</button>
+        <button className="button-danger" type="submit" disabled={!ready} data-testid="refund-submit">{busy ? "Recording..." : cents > 0 ? `Refund ${money(cents)}` : "Refund"}</button>
         <button className="button-muted" type="button" onClick={onClose} disabled={busy}>Cancel</button>
       </div>
     </form>
@@ -758,13 +758,13 @@ export function PosOrdersScreen({ title, eyebrow, orders, emptyText, onBack, onR
         </form>
       ) : null}
       {searchError ? <div className="pos-alert" role="alert">{searchError}</div> : null}
-      {done ? <div className="success-box" role="status">{done}</div> : null}
+      {done ? <div className="success-box" role="status" data-testid="refund-done">{done}</div> : null}
       {pending ? <ManagerApproval
         request={{ orderNumber: pending.order.orderNumber, operation: pending.kind === "VOID_ENTERED_IN_ERROR" ? "Void completed cash sale" : "Cash refund", amount: money(pending.amountCents), paymentMethod: "Cash", employee: approval.employeeName, reason: pending.reason }}
         loadApprovers={approval.loadApprovers} onApprove={approveAndRefund} onCancel={() => setPending(null)} /> : null}
       {refunding ? <CashRefundPanel key={refunding.id} order={refunding} onRefund={refund} onClose={() => setRefundOrderId("")} /> : null}
       <div className="pos-order-list">
-        {listed?.length ? listed.map((order) => <article key={order.id}><div><strong>{order.orderNumber || order.name || "Order"}</strong><span>{order.customer?.name || order.customerJson?.name || "Walk-in guest"} · {order.status || "HELD"}</span><span>{order.createdAt ? new Date(order.createdAt).toLocaleString() : ""}</span></div><strong>{order.totalCents == null ? "" : money(order.totalCents)}</strong>{onRecall ? <button className="button-muted" type="button" onClick={() => onRecall(order)}>Recall</button> : null}{onSelect ? <button className="button-muted" type="button" onClick={() => onSelect(order)}>Open</button> : null}{onRefund && cashRefundableCents(order) > 0 ? <button className="button-muted" type="button" onClick={() => { setDone(""); setRefundOrderId(order.id); }}>Refund cash</button> : null}</article>) : <div className="empty-state"><ReceiptText size={28} /><strong>{found ? "No order with that number at this location." : emptyText}</strong></div>}
+        {listed?.length ? listed.map((order) => <article key={order.id} data-testid={`order-row-${order.orderNumber}`}><div><strong>{order.orderNumber || order.name || "Order"}</strong><span>{order.customer?.name || order.customerJson?.name || "Walk-in guest"} · {order.status || "HELD"}</span><span>{order.createdAt ? new Date(order.createdAt).toLocaleString() : ""}</span></div><strong>{order.totalCents == null ? "" : money(order.totalCents)}</strong>{onRecall ? <button className="button-muted" type="button" onClick={() => onRecall(order)}>Recall</button> : null}{onSelect ? <button className="button-muted" type="button" onClick={() => onSelect(order)}>Open</button> : null}{onRefund && cashRefundableCents(order) > 0 ? <button className="button-muted" type="button" onClick={() => { setDone(""); setRefundOrderId(order.id); }} data-testid="order-refund">Refund cash</button> : null}</article>) : <div className="empty-state"><ReceiptText size={28} /><strong>{found ? "No order with that number at this location." : emptyText}</strong></div>}
       </div>
     </section>
   );
@@ -793,9 +793,9 @@ export function ShiftManagementScreen({ shift, drawer, openingCashCents, setOpen
       <div className="pos-shift-card"><Clock size={30} /><dl><div><dt>Status</dt><dd>{shift?.status || "CLOSED"}</dd></div><div><dt>Drawer</dt><dd>{drawer?.name || "No cash drawer"}</dd></div><div><dt>Current balance</dt><dd>{money(drawer?.currentBalanceCents)}</dd></div></dl></div>
       {!drawer ? <div className="error-box" role="alert">No cash drawer is assigned to this register. Cash cannot be taken until a manager assigns one.</div> : null}
       {!shift && drawer ? <label className="pos-cash-input"><span>Opening cash</span><input type="number" min="0" step="0.01" value={(openingCashCents / 100).toFixed(2)} onChange={(event) => setOpeningCashCents(Math.round(Number(event.target.value || 0) * 100))} /></label> : null}
-      {shift ? <label className="pos-cash-input"><span>Counted cash in drawer</span><input type="number" inputMode="decimal" min="0" step="0.01" placeholder="Count the drawer, then enter the total" value={countedCash} onChange={(event) => setEntry({ shiftId: shift.id, value: event.target.value })} /></label> : null}
+      {shift ? <label className="pos-cash-input"><span>Counted cash in drawer</span><input type="number" inputMode="decimal" min="0" step="0.01" placeholder="Count the drawer, then enter the total" data-testid="shift-counted-cash" value={countedCash} onChange={(event) => setEntry({ shiftId: shift.id, value: event.target.value })} /></label> : null}
       {!shift && closeResult ? <div className="success-box" role="status">{closeResult}</div> : null}
-      <div className="pos-workflow-actions">{shift ? <button className="button-danger" type="button" onClick={closeShift} disabled={saving || countedCashCents === null}>Close shift</button> : <button className="button-primary" type="button" onClick={openShift} disabled={saving}>Open shift</button>}</div>
+      <div className="pos-workflow-actions">{shift ? <button className="button-danger" type="button" onClick={closeShift} disabled={saving || countedCashCents === null} data-testid="shift-close">Close shift</button> : <button className="button-primary" type="button" onClick={openShift} disabled={saving} data-testid="shift-open">Open shift</button>}</div>
     </section>
   );
 }
