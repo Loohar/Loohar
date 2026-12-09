@@ -32,6 +32,40 @@ final class LooharRegisterTests: XCTestCase {
         XCTAssertTrue(app.webViews.buttons["Switch or lock"].waitForExistence(timeout: 60), "\(person) reaches the register")
     }
 
+    /// Taps the first web button whose label matches, waiting for it to be usable.
+    private func tap(_ app: XCUIApplication, _ pattern: String, _ step: String) {
+        let found = app.webViews.buttons.matching(NSPredicate(format: "label MATCHES[c] %@", pattern)).firstMatch
+        XCTAssertTrue(found.waitForExistence(timeout: 30), "\(step): button exists")
+        let ready = expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: found)
+        wait(for: [ready], timeout: 30)
+        found.tap()
+        sleep(2)
+    }
+
+    private func cashSale(_ app: XCUIApplication) {
+        tap(app, "Shift.*", "open shift screen")
+        tap(app, "Open shift", "open shift")
+        sleep(3)
+        save(app, "06-shift-open")
+        tap(app, ".*(Back|Home).*", "back to home")
+        tap(app, "New order.*", "new order")
+        let walkIn = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label MATCHES[c] %@", "Walk-in")).firstMatch
+        if walkIn.waitForExistence(timeout: 10) { walkIn.tap() }
+        save(app, "06b-order-setup")
+        tap(app, "Start order.*", "start order")
+        tap(app, ".*Chicken Momo.*", "add item")
+        save(app, "07-item-added")
+        tap(app, "View current order.*", "view order")
+        save(app, "08-order")
+        tap(app, ".*(Charge|Pay|Checkout|Take payment).*", "go to payment")
+        tap(app, "Cash.*", "choose cash")
+        tap(app, ".*Exact.*", "exact amount")
+        save(app, "09-cash-tender")
+        tap(app, ".*(Complete cash|Take cash|Record cash|Confirm|Complete sale|Complete payment).*", "complete sale")
+        sleep(5)
+        save(app, "10-sale-complete")
+    }
+
     func testRegisterActivationPinSwitchAndRestart() throws {
         let code = try value("LOOHAR_ACTIVATION_CODE")
         let first = try value("LOOHAR_PIN_FIRST")
@@ -51,6 +85,7 @@ final class LooharRegisterTests: XCTestCase {
         signIn(app, "Casey", first)
         sleep(4)
         save(app, "03-first-employee-register")
+        cashSale(app)
         app.webViews.buttons["Switch or lock"].tap()
         signIn(app, "Sam", second)
         sleep(4)
