@@ -28,7 +28,11 @@ export function pinSessionAllows({ method, path, restaurantId, restaurantSlug })
 const refuse = (message, status, code) => Object.assign(new Error(message), { status, code });
 
 // Checked on every request: the route, the idle time, the register and the employee must all still be valid.
+// Off unless explicitly switched on. Switching it off refuses new PIN sign-ins and existing PIN sessions.
+export const pinSignInEnabled = () => process.env.POS_PIN_SIGNIN_ENABLED === "true";
+
 export async function assertPinSession({ session, user, request, now = Date.now() }) {
+  if (!pinSignInEnabled()) throw refuse("Register PIN sign-in is turned off.", 401, "AUTH_PIN_SIGN_IN_DISABLED");
   const pin = session.metadata.posPin;
   if (!request || !pinSessionAllows({ ...request, restaurantId: user.restaurantId, restaurantSlug: user.restaurant?.slug })) {
     throw refuse("This action needs a full sign-in, not a register PIN.", 403, "AUTH_PIN_SESSION_SCOPE");

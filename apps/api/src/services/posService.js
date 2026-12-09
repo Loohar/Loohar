@@ -5,7 +5,7 @@ import { FEATURE } from "../config/entitlements.js";
 import { assertFeatureForRestaurant, assertUsageWithinEntitlement, loadRestaurantEntitlements } from "../middleware/entitlements.js";
 import { recordAudit } from "./auditService.js";
 import { createAuthSession } from "./authSessionService.js";
-import { IDLE_LOCK_MINUTES, PIN_SESSION_MAX_MS, idleLockMinutes } from "./posPinSessionScope.js";
+import { IDLE_LOCK_MINUTES, PIN_SESSION_MAX_MS, idleLockMinutes, pinSignInEnabled } from "./posPinSessionScope.js";
 import { menuItemSendToKitchen, withMenuCustomizationModes } from "./menuCustomizationService.js";
 import { validateSelectedModifiers } from "./modifierValidationService.js";
 import { assemblePosMenuCategories } from "./posMenuReadModel.js";
@@ -15,7 +15,7 @@ import { findValidLocationTaxConfiguration } from "./taxProfileService.js";
 import {
   signPosOfflineConfigurationProof,
   signPosOfflineMenuItemProof,
-  signAccessToken,
+  signPinAccessToken,
   signPosSessionToken,
   verifyPosOfflineConfigurationProof,
   verifyPosOfflineMenuItemProof
@@ -3055,6 +3055,7 @@ export async function lockRegisterSessions({ restaurantId, deviceId, reason = "p
 }
 
 export async function signInWithStaffPin({ auth, staffId, pin, req }) {
+  if (!pinSignInEnabled()) throw httpError("Register PIN sign-in is turned off.", 503, { code: "POS_PIN_SIGN_IN_DISABLED" });
   const { device, locationId } = await registerForCredential(auth);
   const staff = await prisma.restaurantStaff.findFirst({
     where: { id: String(staffId || ""), restaurantId: auth.restaurantId, active: true },
@@ -3084,7 +3085,7 @@ export async function signInWithStaffPin({ auth, staffId, pin, req }) {
   await recordAudit({ actorUserId: user.id, restaurantId: auth.restaurantId, action: "pos.pin.signed_in", entityType: "PosDevice", entityId: device.id, metadata: { staffId: staff.id, locationId, ipAddress, userAgent } });
   // The refresh token is deliberately not returned: a register session ends by locking and is not renewed.
   return {
-    accessToken: signAccessToken(user, session, { expiresIn: "12h" }),
+    accessToken: signPinAccessToken(user, session),
     posSessionToken: signPosSessionToken({ sessionId: session.id, userId: user.id, restaurantId: auth.restaurantId, staffId: staff.id, deviceId: device.id, locationId }),
     idleLockMinutes: idleMinutes,
     device: { id: device.id, name: device.name, locationId },

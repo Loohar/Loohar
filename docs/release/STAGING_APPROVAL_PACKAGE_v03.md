@@ -1,9 +1,11 @@
-# Staging deployment approval package: integration v02 (2026-12-08)
+# Staging deployment approval package: integration v03 (2026-12-08)
 
 **Nothing has been pushed or deployed. Approval is requested for staging only.**
 
+The approval given for `a2450e9` was not used: it failed the PIN rollback gate (an older server accepted its PIN tokens). This candidate replaces it.
+
 ## Candidate
-Code: `a2450e949fba6170169da608352382a9ada064e6`, branch `loohar-integration-v02` (this document is committed on top).
+Branch `loohar-integration-v03`; the exact code commit is recorded in `Documents/Loohar/Release/evidence-integration-v03/commit.txt` and in the approval request.
 Built on `483d3c9` (preserved). Staging currently runs `4c4f0fe`; production `e554a2f` is unaffected.
 
 ## Added since 483d3c9
@@ -13,6 +15,7 @@ Built on `483d3c9` (preserved). Staging currently runs `4c4f0fe`; production `e5
 | Provider-initiated refunds recorded in the correction ledger | `93bd120`, `25db358` |
 | Card disputes and won-dispute reversals recorded | `7e905e5` |
 | Employee PIN sign-in on activated registers (server only); new PINs 6 to 8 digits; attempts counted before comparison | `e40aff2` |
+| PIN rollback protection: separate PIN token key, `POS_PIN_SIGNIN_ENABLED` switch (off unless `true`), session-ending command, rehearsal | this commit |
 | Staging test secrets in the Keychain; certification records | `553f699`, `20cdb61` and earlier |
 
 ## Database migrations (9 beyond production, apply in order, before the API)
@@ -21,20 +24,19 @@ Built on `483d3c9` (preserved). Staging currently runs `4c4f0fe`; production `e5
 ## Test results on the exact commit (local, fresh database)
 npm ci, Prisma validate and migrate, secret scan, production dependency audit, lint, security scan, web build, main tests with browser render gate, **37 of 37 database suites**: all passed.
 Upgrade from the production schema: passed, sample order and payment unchanged, no drift. This used the repository's schema, not production data.
-Security: 12 PIN sign-in tests (isolation, scope, limits, switching, idle, expiry, revocation), 16 administrator role tests, 14 credential leakage tests.
+Security: 13 PIN sign-in tests (isolation, scope, limits, switching, idle, expiry, revocation), 16 administrator role tests, 14 credential leakage tests.
 Financial: 12 integrity tests including provider refunds and disputes, plus the existing ledger, policy and reconciliation suites.
-Evidence: `Documents/Loohar/Release/evidence-integration-v02-ci/`.
+Evidence: `Documents/Loohar/Release/evidence-integration-v03/`.
 
 ## Before deploying
 1. Record a restorable staging database backup and its time.
-2. Keep `DEVICE_ALERT_SCHEDULER_ENABLED` and `VITE_PRINTER_QUEUE_ENABLED` off.
-3. In Stripe **test mode**, subscribe the Connect webhook to `charge.dispute.funds_withdrawn`, `charge.dispute.funds_reinstated`, `refund.created`, `refund.updated`, `refund.failed` (current subscriptions not checked).
-4. Owner runs the staging account SQL for fresh test administrators.
+2. Set `POS_PIN_SIGNIN_ENABLED=true` on the **staging** API only.
+3. Keep `DEVICE_ALERT_SCHEDULER_ENABLED` and `VITE_PRINTER_QUEUE_ENABLED` off.
+4. In Stripe **test mode**, subscribe the Connect webhook to `charge.dispute.funds_withdrawn`, `charge.dispute.funds_reinstated`, `refund.created`, `refund.updated`, `refund.failed` (current subscriptions not checked).
+5. Owner runs the staging account SQL for fresh test administrators.
 
 ## Rollback
-Redeploy the previous API and web build; leave the schema. The new constraints are wider, so older code can still write. Do not delete ledger or session rows. **Not tested:** the old API against the new schema.
-
-**Required before any rollback:** end all PIN sessions first (set `revokedAt` on `AuthSession` rows whose metadata has `posPin`). The older API does not know their route limits and would treat one as an ordinary sign-in for its role.
+Follow `PIN_ROLLBACK_PROCEDURE.md` (rehearsed against `4c4f0fe`, including password sign-in on the new schema). Never delete ledger or session rows.
 
 ## Hosted acceptance plan
 1. API suite and expiry boundary suite with fresh accounts.

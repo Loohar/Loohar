@@ -10,7 +10,7 @@ if (!["127.0.0.1", "localhost", "::1"].includes(host)) {
   console.log("SKIP POS PIN sign-in DB test: set LOOHAR_TEST_DATABASE_URL to a disposable local database.");
   process.exit(0);
 }
-Object.assign(process.env, { DATABASE_URL: databaseUrl, DIRECT_URL: databaseUrl, NODE_ENV: "test", JWT_SECRET: "local-pin-signin-test", REFRESH_TOKEN_SECRET: "local-pin-signin-refresh" });
+Object.assign(process.env, { DATABASE_URL: databaseUrl, DIRECT_URL: databaseUrl, NODE_ENV: "test", JWT_SECRET: "local-pin-signin-test", REFRESH_TOKEN_SECRET: "local-pin-signin-refresh", POS_PIN_SIGNIN_ENABLED: "true" });
 console.log = () => {};
 console.info = () => {};
 
@@ -181,4 +181,18 @@ test("new PINs need 6 to 8 digits", async () => {
   const attempt = (pin) => setCashierPin({ restaurantId: A.r.id, user: who.user, pin, currentPin: PIN });
   for (const pin of ["1234", "12345", "123456789"]) await assert.rejects(attempt(pin), { code: "POS_PIN_INVALID" });
   assert.equal((await attempt("738291")).configured, true);
+});
+
+test("a PIN token cannot be verified with the ordinary access key, and the switch stops sign-in and sessions", async () => {
+  const jwt = require("jsonwebtoken");
+  const signed = await signIn(A.register, A.owner);
+  assert.equal(signed.status, 201);
+  assert.throws(() => jwt.verify(signed.json.accessToken, process.env.JWT_SECRET), /invalid signature/);
+  process.env.POS_PIN_SIGNIN_ENABLED = "false";
+  try {
+    assert.equal((await signIn(A.register, A.cashier)).status, 503);
+    assert.equal((await call("GET", "/api/auth/me", { token: signed.json.accessToken })).status, 401);
+  } finally {
+    process.env.POS_PIN_SIGNIN_ENABLED = "true";
+  }
 });

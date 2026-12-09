@@ -66,6 +66,7 @@ export async function authenticateAccessToken(token, { restricted = false, reque
   }
 
   const pinSession = Boolean(session.metadata?.posPin);
+  if (pinSession !== (payload.use === "pos_pin")) throw accessError("Invalid bearer token", 401, "AUTH_ACCESS_TOKEN_INVALID");
   if (pinSession) await assertPinSession({ session, user, request });
   if (!pinSession && user.mfaEnabled && !session.mfaVerifiedAt) {
     throw accessError("Multi-factor verification is required", 401, "AUTH_MFA_REQUIRED");

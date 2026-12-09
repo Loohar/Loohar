@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import jwt from "jsonwebtoken";
 
 // Built-in fallback secrets are publicly known, so they are only usable for local development
@@ -25,7 +26,7 @@ const refreshSecret = () => {
   return "dev-refresh-secret";
 };
 
-export function signAccessToken(user, session = null, { expiresIn = "15m" } = {}) {
+export function signAccessToken(user, session = null) {
   return jwt.sign(
     {
       sub: user.id,
@@ -35,7 +36,7 @@ export function signAccessToken(user, session = null, { expiresIn = "15m" } = {}
       sessionVersion: session?.sessionVersion ?? user.sessionVersion ?? 0
     },
     accessSecret(),
-    { expiresIn }
+    { expiresIn: "15m" }
   );
 }
 
@@ -43,15 +44,28 @@ export function signRefreshToken(user) {
   return jwt.sign({ sub: user.id, sessionVersion: user.sessionVersion || 0 }, refreshSecret(), { expiresIn: "14d" });
 }
 
+// Register PIN tokens use their own derived key. A server version without PIN support (for example
+// after a rollback) cannot verify them, so it can never treat one as an ordinary sign-in.
+const pinAccessSecret = () => createHmac("sha256", accessSecret()).update("loohar-pos-pin-access-v1").digest("hex");
+const accessKeyFor = (token) => (jwt.decode(token)?.use === "pos_pin" ? pinAccessSecret() : accessSecret());
+
+export function signPinAccessToken(user, session) {
+  return jwt.sign(
+    { sub: user.id, sid: session.id, use: "pos_pin", restaurantId: user.restaurantId || null, sessionVersion: session.sessionVersion ?? 0 },
+    pinAccessSecret(),
+    { expiresIn: "12h" }
+  );
+}
+
 export function verifyAccessToken(token) {
-  return jwt.verify(token, accessSecret(), { algorithms: ["HS256"] });
+  return jwt.verify(token, accessKeyFor(token), { algorithms: ["HS256"] });
 }
 
 // Signing out is a deauthorisation, so an expired access token is still proof enough of who is
 // asking: the signature shows Loohar issued it. Only logout uses this. Everything that grants
 // access keeps using verifyAccessToken, which still refuses an expired token.
 export function verifyAccessTokenForRevocation(token) {
-  return jwt.verify(token, accessSecret(), { algorithms: ["HS256"], ignoreExpiration: true });
+  return jwt.verify(token, accessKeyFor(token), { algorithms: ["HS256"], ignoreExpiration: true });
 }
 
 export function verifyRefreshToken(token) {
