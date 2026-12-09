@@ -154,9 +154,10 @@ try {
   const businessDate = businessDateFor(new Date(), timeZone).toISOString?.().slice(0, 10) ?? businessDateFor(new Date(), timeZone);
   const actor = { id: manager.id, role: manager.role, restaurantId: r.id };
   const preview = await previewBusinessDay({ restaurantId: r.id, user: actor, businessDate, locationId: device.locationId });
-  const day = await closeBusinessDay({ restaurantId: r.id, user: actor, businessDate, locationId: device.locationId });
+  await assert.rejects(() => closeBusinessDay({ restaurantId: r.id, user: actor, businessDate, locationId: device.locationId }), /after it has ended/);
+  const day = await closeBusinessDay({ restaurantId: r.id, user: actor, businessDate, locationId: device.locationId, now: new Date(Date.now() + 36 * 3600_000) });
   assert.equal(day.close.discrepancyCents, 0, JSON.stringify(preview.reconciliation));
-  step(`PASS 13-14 business day ${businessDate} closed by the manager through the server: ${JSON.stringify(day.close.totalsJson)}`);
+  step(`PASS 13-14 business day ${businessDate} closed by the manager through the server with a simulated next-day clock: ${JSON.stringify(day.close.totalsJson)}`);
 
   const audit = await prisma.auditLog.findMany({ where: { restaurantId: r.id, createdAt: { gte: started } }, include: { actor: true }, orderBy: { createdAt: "asc" } });
   step(`AUDIT ${audit.map((a) => `${a.action}:${a.actor?.name || "-"}`).join(", ")}`);
