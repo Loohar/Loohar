@@ -32,7 +32,7 @@ function browserStorage() {
 // Keystore) instead of WebView storage. Reads stay synchronous: while a keystore is attached, these
 // keys are held in memory, written through to the keystore, and loaded back before the app renders.
 // They never touch localStorage there.
-const SECURE_KEYS = new Set(["accessToken", "refreshToken"]);
+const SECURE_KEYS = new Set(["accessToken", "refreshToken", "deviceCredential"]);
 let secureStore = null;
 
 function isSecureKey(key) {

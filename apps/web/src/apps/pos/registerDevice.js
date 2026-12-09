@@ -1,0 +1,50 @@
+// The activated register: one device credential in the platform keystore, then a short-lived session per
+// employee PIN. The credential only lists staff and exchanges a PIN; it cannot take or change an order.
+import { authStorage } from "../../shared/browserStorage.js";
+import { clearSession, storeSession } from "../../shared/auth.js";
+
+const KEY = "deviceCredential";
+
+export const activatedCredential = () => authStorage.getItem(KEY) || "";
+export const forgetActivation = () => authStorage.removeItem(KEY);
+
+export function createRegisterClient({ apiUrl, fetchImpl = (...args) => fetch(...args) }) {
+  const base = String(apiUrl || "").replace(/\/+$/, "").replace(/\/api$/, "");
+  async function call(path, { method = "GET", body, token, credential = activatedCredential() } = {}) {
+    const response = await fetchImpl(`${base}${path}`, {
+      method,
+      cache: "no-store",
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : credential ? { "x-loohar-device-credential": credential } : {})
+      },
+      ...(body ? { body: JSON.stringify(body) } : {})
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw Object.assign(new Error(payload.error || "The register could not reach Loohar."), { status: response.status, code: payload.code });
+    return payload;
+  }
+
+  return {
+    async activate(code) {
+      const out = await call("/api/device/enrol", { method: "POST", credential: "", body: { code: String(code || "").trim() } });
+      // Whoever was signed in on this device before activation is signed out.
+      clearSession("register_activated", { emit: false });
+      authStorage.setItem(KEY, out.credential);
+    },
+    staff: () => call("/api/device/staff"),
+    async signIn(staffId, pin) {
+      const session = await call("/api/device/staff-session", { method: "POST", body: { staffId, pin } });
+      const me = await call("/api/auth/me", { token: session.accessToken });
+      const user = me.user || me;
+      storeSession({ accessToken: session.accessToken, user });
+      return { ...session, user };
+    },
+    // Keeps the server's idle clock in step with a person who is tapping but not sending requests.
+    touch: (token) => call("/api/auth/me", { token }),
+    async lock() {
+      clearSession("register_locked", { emit: false });
+      if (activatedCredential()) await call("/api/device/staff-session/lock", { method: "POST", body: {} }).catch(() => {});
+    }
+  };
+}
