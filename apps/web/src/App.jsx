@@ -10767,7 +10767,7 @@ export function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, u
           <span className="pos-workflow-shift-label">{connectionDisplay.shiftLabel}</span>
         </div>
         <div className="pos-workflow-topline-actions">
-          {!kioskLocked && !pinRegister ? <a className="icon-button pos-mobile-dashboard-link" href={restaurantDashboardHref} aria-label="Return to restaurant dashboard"><LayoutDashboard size={18} /></a> : null}
+          {!pinRegister && !kioskLocked ? <a className="icon-button pos-mobile-dashboard-link" href={restaurantDashboardHref} aria-label="Return to restaurant dashboard"><LayoutDashboard size={18} /></a> : null}
           {showRegisterControl ? (
             <button
               className="icon-button"
