@@ -11,7 +11,7 @@ export function idleLockMinutes(settingsJson) {
 }
 
 const ALLOWED = {
-  GET: ["bootstrap", "config", "menu", "held-orders", "open-orders", "recent-orders", "shifts/current", "orders/[^/]+/receipt", "orders/[^/]+/check",
+  GET: ["bootstrap", "config", "menu", "held-orders", "open-orders", "recent-orders", "shifts/current", "orders/[^/]+/receipt", "orders/[^/]+/check", "printing",
     "terminal/readers", "payments/terminal/status", "business-day/[^/]+", "corrections", "corrections/cashier-limit", "corrections/approvers"],
   POST: ["quotes", "orders", "held-orders", "held-orders/[^/]+/(?:recall|submit)", "payments/cash", "payments/cash/refund", "payments/card/refund", "orders/[^/]+/void", "orders/[^/]+/items",
     "payments/card", "payments/terminal", "payments/terminal/cancel", "terminal/connection-token", "corrections/approvals", "corrections/manager-approvals",

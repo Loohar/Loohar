@@ -111,6 +111,7 @@ import { otpauthQrDataUrl } from "./shared/otpauthQr.js";
 import { checkForUpdate, dismissUpdate } from "./shared/nativeAppUpdate.js";
 import { isCustomerNativeApp, isNativeApp as isNativeAppShell } from "./shared/nativeApp.js";
 import { dispatchThroughQueue, printQueueEnabled } from "./shared/printQueueRuntime.js";
+import { createSendAttempts, kitchenPrintRequest, kitchenSendSignature, quoteForCheck, sendOutcomeUnknown, sentToKitchenMessage } from "./apps/pos/openChecks.js";
 import { customerAppRouteDecision, nativeTrackingPath } from "./shared/customerAppRoutes.js";
 import AccountDeletePage from "./apps/customer/AccountDeletePage.jsx";
 import { printOutcomeMessage } from "../../shared/printing/dispatch.js";
@@ -8652,6 +8653,12 @@ export function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, u
   const [quote, setQuote] = useState(null);
   const [lastOrder, setLastOrder] = useState(null);
   const [lastOrderReceiptKind, setLastOrderReceiptKind] = useState("guest");
+  // The open check being added to, or being paid.
+  const [addingTo, setAddingTo] = useState(null);
+  const [checkInPayment, setCheckInPayment] = useState(null);
+  const kitchenSendInFlightRef = useRef(false);
+  const kitchenSendAttemptsRef = useRef(null);
+  if (!kitchenSendAttemptsRef.current) kitchenSendAttemptsRef.current = createSendAttempts();
   const [loading, setLoading] = useState(false);
   const [startupStage, setStartupStage] = useState("Connecting to register...");
   const [startupConnectionFailed, setStartupConnectionFailed] = useState(false);
@@ -9301,8 +9308,13 @@ export function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, u
       clearPosOrderDraft(draftKey);
       return;
     }
+    // Items being added to an open check are not a new order, so they are never restored as one.
+    if (addingTo) {
+      clearPosOrderDraft(draftKey);
+      return;
+    }
     savePosOrderDraft(draftKey, { cart, customer, orderType, notes, locationId, tableNumber });
-  }, [cart, customer, orderType, notes, locationId, tableNumber, restaurantKey]);
+  }, [cart, customer, orderType, notes, locationId, tableNumber, restaurantKey, addingTo]);
 
   useEffect(() => {
     if (selectedCartLineId && !cart.some((line) => line.cartLineId === selectedCartLineId)) {
@@ -10027,14 +10039,14 @@ export function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, u
 
   // One key per refund attempt: sending the same amount again after a lost reply cannot refund twice.
   const refundKeysRef = useRef(new Map());
-  async function refundCashSale(order, amountCents, reason, correctionKind = null, approvalId = null) {
+  async function refundCashSale(order, amountCents, reason, correctionKind = null, approvalId = null, mfaCode = "") {
     const card = saleTender(order) === "CARD";
     const attempt = `${order.id}:${amountCents}:${correctionKind || "refund"}:${order.restaurantOrderPayment?.refunds?.length || 0}`;
     if (!refundKeysRef.current.has(attempt)) refundKeysRef.current.set(attempt, globalThis.crypto.randomUUID());
     let result = {};
     try {
       // A card sale goes back to the original card through the provider; a cash sale comes out of the drawer.
-      result = await posApi(card ? "/payments/card/refund" : "/payments/cash/refund", { method: "POST", body: { orderId: order.id, amountCents, reason, reasonCode: reasonCodeFor(correctionKind), ...(!card && correctionKind ? { correctionKind } : {}), ...(approvalId ? { approvalIds: [approvalId] } : {}) }, headers: { "idempotency-key": refundKeysRef.current.get(attempt) } });
+      result = await posApi(card ? "/payments/card/refund" : "/payments/cash/refund", { method: "POST", body: { orderId: order.id, amountCents, reason, reasonCode: reasonCodeFor(correctionKind), ...(!card && correctionKind ? { correctionKind } : {}), ...(approvalId ? { approvalIds: [approvalId] } : {}), ...(mfaCode ? { mfaCode } : {}) }, headers: { "idempotency-key": refundKeysRef.current.get(attempt) } });
     } catch (posError) {
       return { error: posError?.message || "The refund was not recorded." };
     }
@@ -10043,11 +10055,12 @@ export function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, u
   }
 
   // Voids a submitted order nobody has paid for. One key per order, so a repeat after a lost reply is the same void.
-  async function voidRegisterOrder(order, reason, approvalId = null) {
+  async function voidRegisterOrder(order, reason, approvalId = null, mfaCode = "") {
     try {
-      await posApi(`/orders/${encodeURIComponent(order.id)}/void`, { method: "POST", body: { reason, reasonCode: "ENTERED_IN_ERROR", ...(approvalId ? { approvalIds: [approvalId] } : {}) }, headers: { "idempotency-key": `void-${order.id}` } });
+      const voided = await posApi(`/orders/${encodeURIComponent(order.id)}/void`, { method: "POST", body: { reason, reasonCode: "ENTERED_IN_ERROR", ...(approvalId ? { approvalIds: [approvalId] } : {}), ...(mfaCode ? { mfaCode } : {}) }, headers: { "idempotency-key": `void-${order.id}` } });
+      void printKitchenTicket(voided?.kitchenTicket, order);
     } catch (posError) {
-      return { error: posError?.message || "The order was not voided." };
+      return { error: posError?.message || "The order was not voided.", cardAttemptPending: posError?.payload?.code === "ORDER_VOID_CARD_ATTEMPT_PENDING" };
     }
     await Promise.allSettled([loadOrderLists(), refreshPosConfig()]);
     return { error: "" };
@@ -10102,6 +10115,8 @@ export function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, u
     setQuote(null);
     setLastOrder(null);
     setLastOrderReceiptKind("guest");
+    setAddingTo(null);
+    setCheckInPayment(null);
     setAmountReceived("");
     setTipCents(0);
     setPaymentResult(null);
@@ -10300,23 +10315,132 @@ export function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, u
     });
     setNotice(settlement.offlinePendingSync
       ? `${order?.orderNumber || "Order"} was saved locally and is pending cloud and Kitchen sync.`
-      : `${order?.orderNumber || "Order"} was paid and sent to the Kitchen.`);
+      : checkInPayment ? `${order?.orderNumber || "Order"} was paid.` : `${order?.orderNumber || "Order"} was paid and sent to the Kitchen.`);
     dispatchWorkflow({ type: POS_EVENT.PAYMENT_SUCCEEDED, payload: { orderId: order?.id } });
     posPerformanceMark("cash-payment-complete-visible");
     posPerformanceMeasure("cash-payment-click-to-complete", "cash-payment-click", "cash-payment-complete-visible");
   }
 
+  // Prints through the restaurant's configured kitchen printers. The kitchen display already has the order,
+  // so a printer problem is reported and never undoes the order.
+  async function printKitchenTicket(ticket, order) {
+    if (!printQueueEnabled || !ticket?.ticketText || !order?.id) return;
+    try {
+      const { settings } = await posApi("/printing");
+      if (!settings) return;
+      const queued = await dispatchThroughQueue(kitchenPrintRequest({ ticket, order, settings, locationId: activeDevice?.locationId }));
+      if (!queued.handled) {
+        if (queued.reason !== "no_routing") setNotice(`${order.orderNumber} is on the kitchen display. No kitchen printer could take the ticket.`);
+        return;
+      }
+      const outcome = printOutcomeMessage(queued.jobs);
+      if (!outcome.ok) setError(`Kitchen ticket for ${order.orderNumber}: ${outcome.text}`);
+    } catch (printError) {
+      setError(`Kitchen ticket for ${order.orderNumber} was not printed: ${printError.message}`);
+    }
+  }
+
+  // Sends an unpaid order, or new items for an open check, to the kitchen. Payment can come later.
   async function sendCurrentOrderToKitchen() {
-    dispatchWorkflow({ type: POS_EVENT.SEND_TO_KITCHEN });
-    const order = await submitOrder({ preserveCart: true });
-    if (!order) {
-      dispatchWorkflow({ type: POS_EVENT.PAYMENT_FAILED, payload: { message: "Order submission failed." } });
+    if (kitchenSendInFlightRef.current || !cart.length) return;
+    if (!apiOnline || connectionFailed) {
+      setError("Reconnect to send an order to the kitchen before it is paid.");
       return;
     }
+    kitchenSendInFlightRef.current = true;
+    const check = addingTo;
+    const signature = kitchenSendSignature({ checkId: check?.id, orderSequence: orderSequenceRef.current, orderType, tableNumber, cart });
+    const attempt = kitchenSendAttemptsRef.current.for(signature);
+    setError("");
+    setNotice("");
+    try {
+      if (!attempt.quoteId) {
+        const priced = quote && !Number(quote.tipCents || 0) ? quote : await calculateQuote(cart, { tipCents: 0 });
+        if (!priced) return;
+        if (String(priced.id).startsWith("offline:")) throw Object.assign(new Error("Reconnect to send an order to the kitchen before it is paid."), { status: 409 });
+        attempt.quoteId = priced.id;
+      }
+      setSaving("kitchen");
+      const payload = await posApi(check ? `/orders/${encodeURIComponent(check.id)}/items` : "/orders", {
+        method: "POST",
+        body: check
+          ? { quoteId: attempt.quoteId }
+          : { quoteId: attempt.quoteId, customer: { ...customer, tableNumber }, notes: posOperationalNotes(orderType, customer, tableNumber, notes) },
+        headers: { "idempotency-key": attempt.key }
+      });
+      kitchenSendAttemptsRef.current.finish(signature);
+      dispatchWorkflow({ type: POS_EVENT.SEND_TO_KITCHEN });
+      resetCurrentOrder();
+      setLastOrder(payload.order);
+      setLastOrderReceiptKind("guest");
+      setNotice(sentToKitchenMessage({ order: payload.order, added: Boolean(check) }));
+      dispatchWorkflow({ type: POS_EVENT.COMPLETE_ORDER, payload: { orderId: payload.order.id } });
+      if (payload.receipt?.payloadJson?.items?.length) void printKitchenTicket(payload.receipt.payloadJson, payload.order);
+      void loadOrderLists();
+    } catch (posError) {
+      if (!sendOutcomeUnknown(posError)) kitchenSendAttemptsRef.current.finish(signature);
+      setError(posError);
+    } finally {
+      kitchenSendInFlightRef.current = false;
+      setSaving("");
+    }
+  }
+
+  function startAddingItems(order) {
+    orderSequenceRef.current += 1;
     resetCurrentOrder();
+    setAddingTo(order);
+    setOrderType(order.type);
+    setTableNumber(order.tableNumber || "");
+    dispatchWorkflow({ type: POS_EVENT.START_ORDER });
+  }
+
+  function payOpenCheck(order) {
+    resetCurrentOrder();
+    setCheckInPayment(order);
     setLastOrder(order);
-    setLastOrderReceiptKind("guest");
-    dispatchWorkflow({ type: POS_EVENT.COMPLETE_ORDER, payload: { orderId: order.id } });
+    setError("");
+    setNotice("");
+    dispatchWorkflow({ type: POS_EVENT.SELECT_PAYMENT });
+  }
+
+  async function saveCheckTable(order, nextTable) {
+    try {
+      await posApi(`/orders/${encodeURIComponent(order.id)}/table`, { method: "PATCH", body: { tableNumber: nextTable } });
+    } catch (posError) {
+      return posError?.message || "The table was not saved.";
+    }
+    await loadOrderLists();
+    return "";
+  }
+
+  const checkChangeKeysRef = useRef(null);
+  if (!checkChangeKeysRef.current) checkChangeKeysRef.current = createSendAttempts();
+  async function saveCheckInstructions(order, item, specialInstructions) {
+    const signature = JSON.stringify([order.id, item.id, item.optionsJson?.specialInstructions || "", specialInstructions]);
+    try {
+      const payload = await posApi(`/orders/${encodeURIComponent(order.id)}/items/${encodeURIComponent(item.id)}`, { method: "PATCH", body: { specialInstructions }, headers: { "idempotency-key": checkChangeKeysRef.current.for(signature).key } });
+      checkChangeKeysRef.current.finish(signature);
+      void printKitchenTicket(payload.receipt?.payloadJson, order);
+    } catch (posError) {
+      if (!sendOutcomeUnknown(posError)) checkChangeKeysRef.current.finish(signature);
+      return posError?.message || "The change was not sent.";
+    }
+    await loadOrderLists();
+    return "";
+  }
+
+  // A void is refused while a card payment is still open on the reader; this closes it there.
+  async function cancelCardAttempt(order) {
+    try {
+      const readerId = selectedReaderId || (await posApi("/terminal/readers")).readers?.[0]?.id;
+      if (!readerId) return "No card reader is available to cancel the payment on.";
+      await posApi("/payments/terminal/cancel", { method: "POST", body: { readerId, orderId: order.id } });
+    } catch (posError) {
+      return posError?.message || "The card payment could not be cancelled.";
+    }
+    await loadOrderLists();
+    return "";
   }
 
   function finishPaidOrder() {
@@ -10588,8 +10712,10 @@ export function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, u
           onRemove={removeCartLine}
           onClear={clearCurrentCart}
           onPay={payCurrentOrder}
+          onSendToKitchen={(config?.permissions || []).includes("POS_SEND_TO_KITCHEN") ? sendCurrentOrderToKitchen : null}
+          addingTo={addingTo}
           onHold={holdOrder}
-          onHome={returnHome}
+          onHome={addingTo ? () => { resetCurrentOrder(); returnHome(); } : returnHome}
           offline={offlineMode}
           saving={savingAction}
           emptyTitle={posEmptyTitle}
@@ -10621,7 +10747,7 @@ export function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, u
     case POS_WORKFLOW.PAYMENT_SELECTION:
       workflowScreen = (
         <PaymentSelectionScreen
-          quote={quote}
+          quote={checkInPayment ? quoteForCheck(lastOrder || checkInPayment) : quote}
           canAcceptCash={canAcceptCash}
           cashDisabledReason={cashDisabledReason}
           tipCents={tipCents}
@@ -10641,7 +10767,14 @@ export function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, u
           error={error?.message || (typeof error === "string" ? error : "")}
           errorCode={error?.payload?.code || ""}
           onRetryQuote={() => void calculateQuote()}
-          onBack={() => dispatchWorkflow({ type: POS_EVENT.EDIT_ORDER })}
+          onBack={() => {
+            dispatchWorkflow({ type: POS_EVENT.EDIT_ORDER });
+            // An open check has no cart to go back to; it stays open.
+            if (checkInPayment) {
+              resetCurrentOrder();
+              dispatchWorkflow({ type: POS_EVENT.HOME });
+            }
+          }}
           onCash={acceptCashPayment}
           onFirstRender={reportPaymentSelectionRender}
           offline={offlineMode}
@@ -10716,6 +10849,12 @@ export function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, u
           onRefund={orderListMode === "recent" && (cashierRefunds || (config?.permissions || []).includes("POS_REFUND_CASH")) ? refundCashSale : null}
           onVoid={orderListMode === "open" && (cashierRefunds || (config?.permissions || []).includes("POS_REFUND_CASH")) ? voidRegisterOrder : null}
           approval={cashierRefunds}
+          onAddItems={orderListMode === "open" && (config?.permissions || []).includes("POS_SEND_TO_KITCHEN") ? startAddingItems : null}
+          onPayCheck={orderListMode === "open" ? payOpenCheck : null}
+          onSaveTable={orderListMode === "open" && (config?.permissions || []).includes("POS_EDIT_ORDER") ? saveCheckTable : null}
+          onSaveInstructions={saveCheckInstructions}
+          onCancelCardAttempt={cancelCardAttempt}
+          ownerStepUp={["TENANT_OWNER", "RESTAURANT_OWNER"].includes(user?.role)}
           onSearch={orderListMode === "recent" && (config?.permissions || []).includes("POS_REFUND_CASH") ? searchPosOrders : null}
         />
       );
@@ -12397,8 +12536,25 @@ function RestaurantApp({ apiOnline, apiMode, authReady, token, user, initialSlug
 
   async function updateOrderStatus(order, status) {
     if (!apiOnline || !token || !restaurantId) return liveRestaurantRequired("Live API connection and restaurant login are required to update orders.");
+    const body = { status };
+    // Cancelling needs a reason; for an unpaid order it is recorded as a void.
+    if (status === "CANCELLED") {
+      const reason = window.prompt(`Why is order #${order.orderNumber} being cancelled?`)?.trim();
+      if (!reason) return;
+      body.reason = reason;
+    }
+    const send = () => api(`/api/restaurants/${restaurantId}/orders/${order.id}/status`, { method: "PATCH", token, body, clearOnUnauthorized: false });
     try {
-      await api(`/api/restaurants/${restaurantId}/orders/${order.id}/status`, { method: "PATCH", token, body: { status } });
+      try {
+        await send();
+      } catch (statusError) {
+        // Above the manager limit an owner confirms with their authenticator.
+        if (statusError?.payload?.code !== "CORRECTION_APPROVAL_REQUIRED" || !["TENANT_OWNER", "RESTAURANT_OWNER"].includes(user?.role)) throw statusError;
+        const mfaCode = window.prompt("This is above the manager limit. Enter your authenticator code.")?.trim();
+        if (!mfaCode) throw statusError;
+        body.mfaCode = mfaCode;
+        await send();
+      }
       await loadRestaurant();
     } catch (statusError) {
       setError(statusError.message);
@@ -14503,6 +14659,9 @@ function KitchenApp({ apiOnline, token, user, initialSlug = "" }) {
   const seenEventIdsRef = useRef(new Set());
   const orderVersionsRef = useRef(new Map());
   const reconciliationInFlightRef = useRef(false);
+  const itemCountsRef = useRef(new Map());
+  // A cancellation stays on screen until someone in the kitchen acknowledges it.
+  const [cancelledAlerts, setCancelledAlerts] = useState([]);
   const [clock, setClock] = useState(() => Date.now());
   const activeOrders = orders.filter((order) => !["COMPLETED", "CANCELLED"].includes(order.kdsStatus || kdsStatusFor(order.status)));
   const completedOrders = orders.filter((order) => ["COMPLETED", "CANCELLED"].includes(order.kdsStatus || kdsStatusFor(order.status)));
@@ -14533,6 +14692,13 @@ function KitchenApp({ apiOnline, token, user, initialSlug = "" }) {
     const currentVersion = orderVersionsRef.current.get(ticket.id) || 0;
     if (Number.isFinite(incomingVersion) && incomingVersion <= currentVersion) return;
     orderVersionsRef.current.set(ticket.id, Number.isFinite(incomingVersion) ? incomingVersion : Date.now());
+    if (currentVersion && ["CANCELLED", "REJECTED"].includes(ticket.status)) {
+      setCancelledAlerts((current) => current.some((row) => row.id === ticket.id) ? current : [...current, { id: ticket.id, orderNumber: ticket.orderNumber }]);
+    } else if (currentVersion && ticket.items?.length > (itemCountsRef.current.get(ticket.id) ?? Infinity)) {
+      setNewOrderAlert(`New items added to order #${ticket.orderNumber}`);
+      window.setTimeout(() => setNewOrderAlert(""), 8000);
+    }
+    if (ticket.items) itemCountsRef.current.set(ticket.id, ticket.items.length);
     const nextTicket = {
       ...ticket,
       kdsStatus: ticket.kdsStatus || kdsStatusFor(ticket.status),
@@ -14591,6 +14757,7 @@ function KitchenApp({ apiOnline, token, user, initialSlug = "" }) {
         (payload.orders || []).forEach((order) => mergeKitchenTicket(order, order.updatedAt));
       } else {
         orderVersionsRef.current = new Map((payload.orders || []).map((order) => [order.id, new Date(order.updatedAt || order.createdAt).getTime()]));
+        itemCountsRef.current = new Map((payload.orders || []).map((order) => [order.id, order.items?.length || 0]));
         setOrders(payload.orders || []);
       }
       reconciliationCursorRef.current = payload.cursor || new Date().toISOString();
@@ -14717,6 +14884,7 @@ function KitchenApp({ apiOnline, token, user, initialSlug = "" }) {
       <SectionHeader eyebrow="Kitchen Display System" title={restaurant.businessName || restaurant.name || "Kitchen"} icon={ReceiptText} action={<div className="flex flex-wrap items-center gap-2">{locations.length > 1 ? <select className="select" aria-label="Kitchen location" value={selectedLocationId} onChange={(event) => setSelectedLocationId(event.target.value)}>{locations.map((location) => <option key={location.id} value={location.id}>{location.name}</option>)}</select> : null}<StatusPill tone={realtimeState === "live" ? "good" : realtimeState === "error" ? "bad" : "warn"}>{realtimeState === "live" ? "Realtime" : realtimeState === "polling" ? "Refreshing every 8s" : readable(realtimeState)}</StatusPill><button className="button-muted" onClick={() => loadKitchen()}><RefreshCw size={18} />{loading ? "Loading" : "Refresh"}</button></div>} />
       <InlineError message={error} />
       {newOrderAlert ? <div className="flex items-center gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-bold text-emerald-700" role="status" aria-live="assertive"><ReceiptText size={18} />{newOrderAlert}</div> : null}
+      {cancelledAlerts.map((row) => <div key={row.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-red-300 bg-red-50 px-4 py-3 text-sm font-bold text-red-800" role="alert" data-testid="kds-cancelled"><span>CANCELLED: order #{row.orderNumber}. Do not make it.</span><button className="button-muted" type="button" onClick={() => setCancelledAlerts((current) => current.filter((entry) => entry.id !== row.id))}>Got it</button></div>)}
       <div className="grid gap-4 md:grid-cols-4" id="kitchen-summary">
         <Stat icon={ReceiptText} label="Incoming" value={orders.filter((order) => (order.kdsStatus || kdsStatusFor(order.status)) === "NEW").length} detail="New orders" />
         <Stat icon={Activity} label="Preparing" value={orders.filter((order) => (order.kdsStatus || kdsStatusFor(order.status)) === "PREPARING").length} detail="Kitchen queue" />
@@ -14746,6 +14914,8 @@ function KitchenApp({ apiOnline, token, user, initialSlug = "" }) {
                   <div className="kds-item" key={item.id}>
                     <div className="flex items-start justify-between gap-3">
                       <strong>{item.quantity}x {item.name}</strong>
+                      {item.optionsJson?.kitchen?.revision > 1 ? <StatusPill tone="bad">Added</StatusPill> : null}
+                      {item.optionsJson?.kitchen?.changedRevision ? <StatusPill tone="bad">Changed</StatusPill> : null}
                       {item.specialInstructions ? <StatusPill tone="warn">Note</StatusPill> : null}
                     </div>
                     {itemModifiers(item) ? <p>{itemModifiers(item)}</p> : null}

@@ -3,7 +3,7 @@ import rateLimit from "express-rate-limit";
 import { FEATURE } from "../config/entitlements.js";
 import { prisma } from "../config/prisma.js";
 import { forbidInSupportSession, requireAuth } from "../middleware/auth.js";
-import { featureGuard } from "../middleware/entitlements.js";
+import { assertFeatureForRestaurant, featureGuard } from "../middleware/entitlements.js";
 import { requirePosSession } from "../middleware/posSession.js";
 import { createEnrolmentCode, revokeDeviceCredentials } from "../services/deviceCredentialService.js";
 import { DEVICE_PUBLIC_SELECT, assignDevice, publicDevice, recordHeartbeat, restaurantDeviceDashboard, withConnection } from "../services/deviceFleetService.js";
@@ -417,6 +417,20 @@ router.post("/:restaurantId/pos/orders", requirePosSession, async (req, res, nex
       ].join(", "));
     }
     res.status(result.replayed ? 200 : 201).json(result);
+  } catch (error) {
+    next(error);
+  }
+});
+
+// The printer routing the register needs to send kitchen tickets. Null when the plan has no printing.
+router.get("/:restaurantId/pos/printing", posReadLimiter, requirePosSession, async (req, res, next) => {
+  try {
+    const included = await assertFeatureForRestaurant({ restaurantId: req.resolvedRestaurantId, feature: FEATURE.PRINTING, method: "GET" }).then(() => true, (error) => {
+      if (error.status === 403 || error.status === 402) return false;
+      throw error;
+    });
+    const settings = included ? await prisma.restaurantPrinterSettings.findUnique({ where: { restaurantId: req.resolvedRestaurantId } }) : null;
+    res.json({ settings });
   } catch (error) {
     next(error);
   }

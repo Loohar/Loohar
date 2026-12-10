@@ -39,7 +39,10 @@ test("a void is offered only for a submitted order that nobody has paid for", ()
   for (const status of ["PICKED_UP", "ON_THE_WAY", "DELIVERED", "CANCELLED", "REJECTED"]) assert.equal(isVoidableUnpaid(unpaid(status)), false, status);
   assert.equal(isVoidableUnpaid(cash({}) && { ...cash(), status: "PENDING" }), false, "a paid order is refunded, not voided");
   assert.equal(isVoidableUnpaid(unpaid("PENDING", { payment: { status: "PAID" } })), false);
-  assert.equal(isVoidableUnpaid(unpaid("PENDING", { restaurantOrderPayment: { status: "REQUIRES_PAYMENT_METHOD" } })), false, "an open card attempt blocks it");
+  // A card attempt that collected nothing does not hide the button; the server asks the provider before allowing it.
+  for (const status of ["REQUIRES_PAYMENT_METHOD", "PROCESSING", "FAILED", "CANCELED"]) assert.equal(isVoidableUnpaid(unpaid("PENDING", { restaurantOrderPayment: { status } })), true, status);
+  for (const status of ["PAID", "AUTHORIZED", "PARTIALLY_REFUNDED", "REFUNDED"]) assert.equal(isVoidableUnpaid(unpaid("PENDING", { restaurantOrderPayment: { status } })), false, status);
+  assert.equal(isVoidableUnpaid(unpaid("PENDING", { restaurantOrderPayment: { status: "REQUIRES_PAYMENT_METHOD", checkoutIdempotencyKeyHash: "x" } })), false, "an online checkout is handled online");
   assert.equal(isVoidableUnpaid(null), false);
 });
 
