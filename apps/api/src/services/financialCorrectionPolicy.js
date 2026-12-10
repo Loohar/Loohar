@@ -41,7 +41,6 @@ const DAY = 24 * HOUR;
 // upToManagerLimit = the tier ends at the restaurant's manager limit.
 const T_WITHIN_MANAGER_LIMIT = { upToManagerLimit: true, requires: "NONE", approvals: 0 };
 const T_ABOVE_MANAGER_LIMIT = { upToCents: null, requires: "OWNER", approvals: 1, ownerActorSatisfies: true, requireOwnerAmongApprovers: true, stepUp: true };
-const T_SMALL = { upToCents: 5000, requires: "NONE", approvals: 0 };
 const T_OWNER = { upToCents: 25000, requires: "OWNER", approvals: 1, ownerActorSatisfies: true, stepUp: true };
 const T_TWO = { upToCents: null, requires: "MANAGER", approvals: 2, requireOwnerAmongApprovers: true, stepUp: true, actorCountsAsApprover: false };
 export const DEFAULT_POLICY = Object.freeze({
