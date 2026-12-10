@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { approveCorrectionRequest } from "../services/correctionAuthorizationService.js";
+import { approveCorrectionRequest, stepUpOwner } from "../services/correctionAuthorizationService.js";
 import { z } from "zod";
 import { FEATURE } from "../config/entitlements.js";
 import { authenticateAccessToken, forbidInSupportSession, requireAuth, requireRole } from "../middleware/auth.js";
@@ -68,7 +68,8 @@ const refundSchema = z.object({
     amountCents: z.number().int().positive().optional(),
     reason: z.string().max(200).optional(),
     reasonCode: z.string().max(40).optional(),
-    approvalIds: z.array(z.string().max(60)).max(5).optional()
+    approvalIds: z.array(z.string().max(60)).max(5).optional(),
+    mfaCode: z.string().max(12).optional()
   })
 });
 
@@ -152,7 +153,7 @@ router.post("/merchant-account/onboarding-link", requireAuth, requireRole("TENAN
 
 router.post("/refund", requireAuth, forbidInSupportSession, requireRole("SUPER_ADMIN", "TENANT_OWNER", "RESTAURANT_ADMIN", "RESTAURANT_OWNER", "RESTAURANT_MANAGER"), featureGuard(FEATURE.ORDER_PAYMENTS), validate(refundSchema), async (req, res, next) => {
   try {
-    const refund = await refundOrderPayment({ orderId: req.body.orderId, amountCents: req.body.amountCents, reason: req.body.reason, reasonCode: req.body.reasonCode, approvalIds: req.body.approvalIds || [], user: req.user, idempotencyKey: req.get(CHECKOUT_IDEMPOTENCY_HEADER) });
+    const refund = await refundOrderPayment({ orderId: req.body.orderId, amountCents: req.body.amountCents, reason: req.body.reason, reasonCode: req.body.reasonCode, approvalIds: req.body.approvalIds || [], user: await stepUpOwner(req.user, req.body.mfaCode), idempotencyKey: req.get(CHECKOUT_IDEMPOTENCY_HEADER) });
     res.status(201).json({ refund });
   } catch (error) {
     next(error);

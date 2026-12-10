@@ -220,25 +220,25 @@ test("a card refund writes a ledger entry that follows the provider outcome; a f
   assert.equal(again.status, "SUCCEEDED");
 });
 
-test("card refunds need a reason code, a manager or owner role, and approval above $50", async () => {
-  const order = await paidOrder({ totalCents: 9000 });
+test("card refunds need a reason code, a manager or owner role, and owner approval above the manager limit", async () => {
+  const order = await paidOrder({ totalCents: 30000 });
   assert.equal((await outcome(refundOrderPayment({ orderId: order.id, user: owner, idempotencyKey: key("nocode") }))).code, "REFUND_REASON_CODE_REQUIRED");
   assert.equal((await outcome(refundOrderPayment({ orderId: order.id, user: owner, reasonCode: "NOPE", idempotencyKey: key("badcode") }))).code, "REFUND_REASON_CODE_INVALID");
   const platform = { id: ownerRow.id, role: "SUPER_ADMIN", restaurantId: null };
   assert.equal((await outcome(refundOrderPayment({ orderId: order.id, user: platform, reasonCode: "CUSTOMER_COMPLAINT", idempotencyKey: key("platform") }))).code, "CORRECTION_DENIED");
   const manager = await prisma.user.create({ data: { email: `mgr-${runId}@example.test`, passwordHash: "x", name: "Mgr", role: "RESTAURANT_MANAGER", restaurantId: restaurant.id } });
   const mgr = { id: manager.id, role: "RESTAURANT_MANAGER", restaurantId: restaurant.id };
-  const needs = await outcome(refundOrderPayment({ orderId: order.id, user: mgr, reasonCode: "CUSTOMER_COMPLAINT", idempotencyKey: key("over50") }));
+  const needs = await outcome(refundOrderPayment({ orderId: order.id, user: mgr, reasonCode: "CUSTOMER_COMPLAINT", idempotencyKey: key("over-limit") }));
   assert.equal(needs.code, "CORRECTION_APPROVAL_REQUIRED");
   assert.equal((await refundsFor(order.id)).length, 0, "nothing reserved while approval is missing");
   const { approveCorrectionRequest } = await import("../apps/api/src/services/correctionAuthorizationService.js");
   const stepUpOwner = { ...owner, sessionMfaVerifiedAt: new Date() };
-  const approval = await approveCorrectionRequest({ restaurantId: restaurant.id, user: stepUpOwner, orderId: order.id, kind: "REFUND_FULL", amountCents: 9000, requestedByUserId: mgr.id });
+  const approval = await approveCorrectionRequest({ restaurantId: restaurant.id, user: stepUpOwner, orderId: order.id, kind: "REFUND_FULL", amountCents: 30000, requestedByUserId: mgr.id });
   assert.equal(approval.approval.stepUpVerified, true);
   const ok = await refundOrderPayment({ orderId: order.id, user: mgr, reasonCode: "CUSTOMER_COMPLAINT", approvalIds: [approval.approval.id], idempotencyKey: key("approved") });
   assert.equal(ok.status, "SUCCEEDED");
   const used = await prisma.financialCorrectionApproval.findUnique({ where: { id: approval.approval.id } });
   assert.ok(used.consumedByEntryId);
-  const noStepUp = await approveCorrectionRequest({ restaurantId: restaurant.id, user: owner, orderId: (await paidOrder({ totalCents: 9000 })).id, kind: "REFUND_FULL", amountCents: 9000, requestedByUserId: mgr.id });
+  const noStepUp = await approveCorrectionRequest({ restaurantId: restaurant.id, user: owner, orderId: (await paidOrder({ totalCents: 30000 })).id, kind: "REFUND_FULL", amountCents: 30000, requestedByUserId: mgr.id });
   assert.equal(noStepUp.approval.stepUpVerified, false, "an owner session without a fresh two-step check does not count as step-up");
 });

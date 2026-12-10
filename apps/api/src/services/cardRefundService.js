@@ -6,9 +6,10 @@
 // The provider may take time: a refund the provider has not confirmed is returned as PENDING.
 import { prisma } from "../config/prisma.js";
 import { refundOrderPayment } from "../modules/orderPayments/orderPaymentService.js";
+import { stepUpOwner } from "./correctionAuthorizationService.js";
 import { POS_PERMISSION, assertPosFeature, assertPosPermission, httpError } from "./posService.js";
 
-export async function refundCardPaymentAtRegister({ restaurantId, user, orderId, amountCents, reason, reasonCode, approvalIds = [], idempotencyKey, sessionDevice }) {
+export async function refundCardPaymentAtRegister({ restaurantId, user, orderId, amountCents, reason, reasonCode, approvalIds = [], idempotencyKey, sessionDevice, mfaCode = null }) {
   await assertPosFeature(restaurantId, "POST");
   await assertPosPermission(user, restaurantId, user.role === "CASHIER" ? POS_PERMISSION.ACCESS : POS_PERMISSION.REFUND_CASH);
   if (!sessionDevice?.id) throw httpError("Unlock this register first.", 401, { code: "POS_SESSION_REQUIRED" });
@@ -26,7 +27,7 @@ export async function refundCardPaymentAtRegister({ restaurantId, user, orderId,
   if (!payment || payment.provider !== "STRIPE_CONNECT" || !payment.providerPaymentIntentId) {
     throw httpError("Only a sale paid by card can be refunded to a card.", 409, { code: "POS_CARD_REFUND_NOT_CARD_SALE" });
   }
-  const refund = await refundOrderPayment({ orderId: order.id, amountCents, reason: cleanReason, reasonCode, approvalIds, user, idempotencyKey, deviceId: sessionDevice.id });
+  const refund = await refundOrderPayment({ orderId: order.id, amountCents, reason: cleanReason, reasonCode, approvalIds, user: await stepUpOwner(user, mfaCode), idempotencyKey, deviceId: sessionDevice.id });
   return {
     refund: { id: refund.id, status: refund.status, provider: refund.provider, amountCents: refund.amountCents, reason: refund.reason, createdAt: refund.createdAt },
     // Only the provider's confirmation makes a refund final.

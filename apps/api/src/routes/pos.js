@@ -48,7 +48,7 @@ import { refundCashPayment } from "../services/cashRefundService.js";
 import { refundCardPaymentAtRegister } from "../services/cardRefundService.js";
 import { voidUnpaidOrder } from "../services/orderVoidService.js";
 import { addCorrectionNote, listCorrections } from "../services/financialCorrectionService.js";
-import { approveCorrectionRequest, approveCorrectionWithManagerPin, cashierLimit, cashierLimitForSettings, registerApprovers, setCashierLimit } from "../services/correctionAuthorizationService.js";
+import { approveCorrectionRequest, approveCorrectionWithManagerPin, cashierLimit, correctionLimitsForSettings, registerApprovers, setCashierLimit, setCorrectionLimits } from "../services/correctionAuthorizationService.js";
 import { closeBusinessDay, previewBusinessDay } from "../services/businessDayService.js";
 
 const router = express.Router();
@@ -569,6 +569,7 @@ router.post("/:restaurantId/pos/payments/cash/refund", forbidInSupportSession, r
       correctionKind: req.body?.correctionKind || null,
       reasonCode: req.body?.reasonCode || null,
       approvalIds: Array.isArray(req.body?.approvalIds) ? req.body.approvalIds.map(String).slice(0, 5) : [],
+      mfaCode: req.body?.mfaCode || null,
       idempotencyKey: req.get("idempotency-key"),
       sessionDevice: req.posSessionDevice,
       ...deviceContext(req)
@@ -586,7 +587,7 @@ router.post("/:restaurantId/pos/payments/card/refund", forbidInSupportSession, r
       restaurantId: req.resolvedRestaurantId, user: req.user, orderId: req.body?.orderId, amountCents: req.body?.amountCents,
       reason: req.body?.reason, reasonCode: req.body?.reasonCode || null,
       approvalIds: Array.isArray(req.body?.approvalIds) ? req.body.approvalIds.map(String).slice(0, 5) : [],
-      idempotencyKey: req.get("idempotency-key"), sessionDevice: req.posSessionDevice
+      mfaCode: req.body?.mfaCode || null, idempotencyKey: req.get("idempotency-key"), sessionDevice: req.posSessionDevice
     });
     res.status(result.pending ? 202 : 201).json(result);
   } catch (error) {
@@ -600,7 +601,7 @@ router.post("/:restaurantId/pos/orders/:orderId/void", forbidInSupportSession, r
     const result = await voidUnpaidOrder({
       restaurantId: req.resolvedRestaurantId, user: req.user, orderId: req.params.orderId, reason: req.body?.reason, reasonCode: req.body?.reasonCode || null,
       approvalIds: Array.isArray(req.body?.approvalIds) ? req.body.approvalIds.map(String).slice(0, 5) : [],
-      idempotencyKey: req.get("idempotency-key"), sessionDevice: req.posSessionDevice
+      mfaCode: req.body?.mfaCode || null, idempotencyKey: req.get("idempotency-key"), sessionDevice: req.posSessionDevice
     });
     res.status(result.replayed ? 200 : 201).json(result);
   } catch (error) {
@@ -656,7 +657,7 @@ router.get("/:restaurantId/pos/corrections/cashier-limit", posReadLimiter, requi
 // Settings-page read for managers and owners. Not in the PIN session scope, so a register PIN cannot reach it.
 router.get("/:restaurantId/pos/corrections/cashier-limit/settings", posReadLimiter, async (req, res, next) => {
   try {
-    res.json(await cashierLimitForSettings({ restaurantId: req.resolvedRestaurantId, user: req.user }));
+    res.json(await correctionLimitsForSettings({ restaurantId: req.resolvedRestaurantId, user: req.user }));
   } catch (error) {
     next(error);
   }
@@ -666,6 +667,23 @@ router.get("/:restaurantId/pos/corrections/cashier-limit/settings", posReadLimit
 router.put("/:restaurantId/pos/corrections/cashier-limit", managerApprovalLimiter, forbidInSupportSession, async (req, res, next) => {
   try {
     res.json(await setCashierLimit({ restaurantId: req.resolvedRestaurantId, user: req.user, limitCents: req.body?.limitCents, mfaCode: req.body?.mfaCode }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// Both void and refund limits. Administration like the route above: not reachable with a register PIN session.
+router.get("/:restaurantId/pos/corrections/limits", posReadLimiter, async (req, res, next) => {
+  try {
+    res.json(await correctionLimitsForSettings({ restaurantId: req.resolvedRestaurantId, user: req.user }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.put("/:restaurantId/pos/corrections/limits", managerApprovalLimiter, forbidInSupportSession, async (req, res, next) => {
+  try {
+    res.json(await setCorrectionLimits({ restaurantId: req.resolvedRestaurantId, user: req.user, cashierLimitCents: req.body?.cashierLimitCents, managerLimitCents: req.body?.managerLimitCents, mfaCode: req.body?.mfaCode }));
   } catch (error) {
     next(error);
   }

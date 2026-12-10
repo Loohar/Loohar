@@ -6,7 +6,8 @@ import { assertPosPermission, canUsePinSignIn, httpError, NEW_POS_PIN_PATTERN, P
 import { pinSignInEnabled } from "./posPinSessionScope.js";
 import { verifyMfaForUser } from "./mfaService.js";
 import { businessDateFor, correctionRequestHash, dayCloseFor, loadPolicy, resolveTimeZone } from "./correctionLedgerService.js";
-import { CASHIER_KINDS, DECISIONS, DEFAULT_POLICY, evaluateCashierCorrection, evaluateCorrectionPolicy } from "./financialCorrectionPolicy.js";
+import { CASHIER_KINDS, DECISIONS, DEFAULT_POLICY, cashierLimitFor, evaluateCashierCorrection, evaluateCorrectionPolicy, managerLimitFor } from "./financialCorrectionPolicy.js";
+import { isSettledPayment } from "./unpaidOrderState.js";
 
 export const APPROVAL_TTL_MS = Number(process.env.FINANCE_APPROVAL_MINUTES || 15) * 60_000;
 export const FINANCE_STEP_UP_WINDOW_MS = Number(process.env.FINANCE_STEP_UP_MINUTES || 10) * 60_000;
@@ -22,6 +23,19 @@ export function policyRoleFor(userRole) {
 export function stepUpFresh(user, now = Date.now()) {
   const at = user?.sessionMfaVerifiedAt ? new Date(user.sessionMfaVerifiedAt).getTime() : 0;
   return at > 0 && now - at <= FINANCE_STEP_UP_WINDOW_MS;
+}
+
+// An owner confirming an action above the manager limit enters their authenticator code with the request.
+// The code is single-use. A wrong code is a 403: the sign-in itself is fine, so it must not end the session.
+export async function stepUpOwner(user, mfaCode) {
+  if (!mfaCode || policyRoleFor(user?.role) !== "OWNER") return user;
+  try {
+    await verifyMfaForUser({ userId: user.id, code: String(mfaCode) });
+  } catch (error) {
+    if (error.status === 401) error.status = 403;
+    throw error;
+  }
+  return { ...user, sessionMfaVerifiedAt: new Date() };
 }
 
 // The amount already returned is part of the request, so a sign-off dies when the payment changes and a
@@ -44,7 +58,12 @@ export async function createApproval({ restaurantId, approver, request, requeste
   if (approver.id === requestedByUserId) throw httpError("You cannot approve your own correction.", 403, { code: "CORRECTION_SELF_APPROVAL_DENIED" });
   let stepUpVerified = stepUpFresh(approver, now.getTime());
   if (mfaCode) {
-    await verifyMfaForUser({ userId: approver.id, code: String(mfaCode) });
+    try {
+      await verifyMfaForUser({ userId: approver.id, code: String(mfaCode) });
+    } catch (error) {
+      if (error.status === 401) error.status = 403;
+      throw error;
+    }
     stepUpVerified = true;
   }
   const requestHash = approvalRequestHash({ restaurantId, ...request, priorReducedCents: await refundedCents(client, request.orderPaymentId) });
@@ -79,6 +98,9 @@ export async function authorizeCorrection({ tx, restaurantId, locationId, user, 
   const priorReducedCents = await refundedCents(tx, orderPaymentId);
   const requestHash = approvalRequestHash({ restaurantId, kind, orderPaymentId, orderId, amountCents, priorReducedCents });
   const cashier = user.role === "CASHIER";
+  // The time limits count from when money was taken. An unpaid order never had any, so only its business
+  // day matters (a closed day still needs an owner).
+  const paidAt = original.unpaid ? null : original.capturedAt;
   // A sign-off belongs to the employee who asked; a cashier's also belongs to the register it was given on.
   const rows = approvalIds.length
     ? await tx.financialCorrectionApproval.findMany({ where: { id: { in: approvalIds }, restaurantId, requestHash, requestedByUserId: user.id, consumedByEntryId: null, expiresAt: { gt: now }, ...(cashier ? { deviceId } : {}) } })
@@ -86,20 +108,26 @@ export async function authorizeCorrection({ tx, restaurantId, locationId, user, 
   const decision = cashier ? evaluateCashierCorrection({
     policy, kind, amountCents, priorReducedCents, actorId: user.id, now,
     approvals: rows.map((r) => ({ userId: r.approverUserId, role: r.approverRole })),
-    capturedAt: original.capturedAt, dayClosedAt: dayClose?.closedAt || null
+    capturedAt: paidAt, dayClosedAt: dayClose?.closedAt || null
   }) : evaluateCorrectionPolicy({
     policy,
     ctx: {
-      kind, amountCents, now,
+      kind, amountCents, priorReducedCents, now,
       actor: { id: user.id, role: policyRoleFor(user.role), stepUp: stepUpFresh(user, now.getTime()) },
       approvals: rows.map((r) => ({ userId: r.approverUserId, role: r.approverRole, stepUp: r.stepUpVerified })),
-      original: { capturedAt: original.capturedAt },
+      original: { capturedAt: paidAt },
       dayClosedAt: dayClose?.closedAt || null,
       shiftClosedAt
     }
   });
   if (decision.decision === DECISIONS.DENY) throw httpError(`This correction is not allowed: ${decision.reasons.join(" ")}`, 403, { code: "CORRECTION_DENIED", publicDetails: { reasons: decision.reasons } });
-  if (decision.decision === DECISIONS.NEEDS_APPROVAL) throw httpError("This correction needs approval first.", 403, { code: "CORRECTION_APPROVAL_REQUIRED", publicDetails: { approval: decision.approval, reasons: decision.reasons, requestHash, kind, amountCents, orderPaymentId: orderPaymentId || null } });
+  if (decision.decision === DECISIONS.NEEDS_APPROVAL) {
+    const aboveManagerLimit = CASHIER_KINDS.includes(kind) && priorReducedCents + amountCents > managerLimitFor(policy);
+    const message = !aboveManagerLimit ? "This correction needs approval first."
+      : decision.approval?.needsActorStepUp ? "This is above the manager limit. Confirm with your authenticator code."
+        : "This is above the manager limit. A restaurant owner must carry it out or authorize it.";
+    throw httpError(message, 403, { code: "CORRECTION_APPROVAL_REQUIRED", publicDetails: { approval: decision.approval, reasons: decision.reasons, requestHash, kind, amountCents, orderPaymentId: orderPaymentId || null, aboveManagerLimit } });
+  }
   return {
     policy, decision, requestHash, businessDate, postedBusinessDate: businessDateFor(now, timeZone), periodClosedAtCreate: Boolean(dayClose),
     approvalRows: rows, timeZone, notify: decision.notify
@@ -113,14 +141,25 @@ export async function consumeApprovals(tx, approvalRows, entryId) {
   }
 }
 
-// Route-level helper: an approver signs off a refund or void request for an order.
+// Route-level helper: an approver signs off a refund or void request for an order, from their own sign-in.
+// This is how an owner authorizes something above the manager limit without carrying it out themselves.
 export async function approveCorrectionRequest({ restaurantId, user, orderId, kind, amountCents, requestedByUserId, mfaCode, deviceId, note }) {
   if (!["VOID", "REFUND_FULL", "REFUND_PARTIAL"].includes(kind)) throw httpError("Choose the correction kind from the approval request.", 400, { code: "CORRECTION_KIND_INVALID" });
   if (!Number.isSafeInteger(amountCents) || amountCents <= 0) throw httpError("Enter the amount in whole cents.", 400, { code: "CORRECTION_AMOUNT_INVALID" });
   if (!requestedByUserId) throw httpError("Name the employee who asked for this correction.", 400, { code: "CORRECTION_REQUESTER_REQUIRED" });
-  const payment = await prisma.restaurantOrderPayment.findFirst({ where: { orderId, restaurantId }, select: { id: true } });
-  if (!payment) throw httpError("Order payment not found.", 404, { code: "CORRECTION_PAYMENT_NOT_FOUND" });
-  return createApproval({ restaurantId, approver: user, requestedByUserId, mfaCode, deviceId, note, request: { kind, orderPaymentId: payment.id, orderId, amountCents } });
+  const order = await prisma.order.findFirst({ where: { id: String(orderId || ""), restaurantId }, include: { restaurantOrderPayment: true } });
+  const payment = order?.restaurantOrderPayment;
+  const unpaidVoid = kind === "VOID" && order && (!payment || !isSettledPayment(payment));
+  if (!unpaidVoid && !payment) throw httpError("Order payment not found.", 404, { code: "CORRECTION_PAYMENT_NOT_FOUND" });
+  if (unpaidVoid) assertWholeOrderVoid(order, amountCents);
+  const asker = await prisma.user.findFirst({ where: { id: String(requestedByUserId), OR: [{ restaurantId }, { staffProfile: { is: { restaurantId, active: true } } }] }, select: { id: true } });
+  if (!asker) throw httpError("Name an employee of this restaurant.", 400, { code: "CORRECTION_REQUESTER_REQUIRED" });
+  return createApproval({ restaurantId, approver: user, requestedByUserId, mfaCode, deviceId, note, request: { kind, orderPaymentId: unpaidVoid ? null : payment.id, orderId: order.id, amountCents } });
+}
+
+function assertWholeOrderVoid(order, amountCents) {
+  if (!UNPAID_VOIDABLE_STATUSES.includes(order.status)) throw httpError("This order can no longer be voided.", 409, { code: "ORDER_VOID_NOT_ALLOWED" });
+  if (amountCents !== order.totalCents) throw httpError("A void covers the whole order.", 409, { code: "CORRECTION_AMOUNT_INVALID" });
 }
 
 // A manager authorizes one exact correction from the employee's own register session by entering their
@@ -140,11 +179,11 @@ export async function approveCorrectionWithManagerPin({ restaurantId, requester,
   const payment = order.restaurantOrderPayment;
   let request;
   let prior = 0;
-  if (!payment) {
+  if (!payment || !isSettledPayment(payment)) {
     // A submitted order nobody has paid: only a void, for the whole order, binds to the order itself.
+    // An unfinished card attempt does not make it paid; the void itself checks that attempt with the provider.
     if (kind !== "VOID") throw httpError("This order has no payment to refund.", 409, { code: "CORRECTION_PAYMENT_NOT_FOUND" });
-    if (!UNPAID_VOIDABLE_STATUSES.includes(order.status)) throw httpError("This order can no longer be voided.", 409, { code: "ORDER_VOID_NOT_ALLOWED" });
-    if (amountCents !== order.totalCents) throw httpError("A void covers the whole order.", 409, { code: "CORRECTION_AMOUNT_INVALID" });
+    assertWholeOrderVoid(order, amountCents);
     request = { kind, orderPaymentId: null, orderId: order.id, amountCents };
   } else {
     const cashSale = payment.provider === "MANUAL" && payment.quoteJson?.source === "POS_CASH";
@@ -157,8 +196,13 @@ export async function approveCorrectionWithManagerPin({ restaurantId, requester,
     if (prior + amountCents > payment.totalCents) throw httpError("That is more than is left on this sale.", 409, { code: "POS_CASH_REFUND_EXCEEDS_BALANCE" });
     request = { kind, orderPaymentId: payment.id, orderId: order.id, amountCents };
   }
-  if (requester.role === "CASHIER" && prior + amountCents > (await loadPolicy(prisma, restaurantId)).cashierWithManagerLimitCents) {
-    throw httpError("This is above the cashier limit for this payment. A manager must carry it out.", 403, { code: "CORRECTION_ABOVE_CASHIER_LIMIT" });
+  const policy = await loadPolicy(prisma, restaurantId);
+  if (requester.role === "CASHIER" && prior + amountCents > cashierLimitFor(policy)) {
+    throw httpError("This is above the cashier limit for this order. A manager must carry it out.", 403, { code: "CORRECTION_ABOVE_CASHIER_LIMIT" });
+  }
+  // A PIN is not a step-up check, so it can never cover anything above the manager limit.
+  if (prior + amountCents > managerLimitFor(policy)) {
+    throw httpError("This is above the manager limit. A restaurant owner must carry it out or authorize it.", 403, { code: "CORRECTION_ABOVE_MANAGER_LIMIT" });
   }
   try {
     await verifyStaffPin({ staff, user: requester, pin, pattern: NEW_POS_PIN_PATTERN, restaurantId, deviceId: device?.id || null, ipAddress, userAgent, action: "pos.manager_pin.failed" });
@@ -177,34 +221,61 @@ export const UNPAID_VOIDABLE_STATUSES = Object.freeze(["PENDING", "ACCEPTED", "P
 const POLICY_ADMINS = ["TENANT_OWNER", "RESTAURANT_OWNER", "RESTAURANT_ADMIN"];
 
 export async function cashierLimit({ restaurantId, client = prisma }) {
-  return { cashierWithManagerLimitCents: (await loadPolicy(client, restaurantId)).cashierWithManagerLimitCents };
+  return { cashierWithManagerLimitCents: cashierLimitFor(await loadPolicy(client, restaurantId)) };
 }
 
-// The settings page reads the limit with a full sign-in, not a register session. A cashier does not need it there.
-export async function cashierLimitForSettings({ restaurantId, user, client = prisma }) {
+export async function correctionLimits({ restaurantId, client = prisma }) {
+  const policy = await loadPolicy(client, restaurantId);
+  return { cashierWithManagerLimitCents: cashierLimitFor(policy), managerLimitCents: managerLimitFor(policy) };
+}
+
+// The settings page reads the limits with a full sign-in, not a register session. Managers may look.
+export async function correctionLimitsForSettings({ restaurantId, user, client = prisma }) {
   const role = policyRoleFor(user?.role);
   if ((role !== "MANAGER" && role !== "OWNER") || user.restaurantId !== restaurantId) {
     throw httpError("Only a manager or owner can view this setting.", 403, { code: "CORRECTION_POLICY_ROLE_DENIED" });
   }
-  return cashierLimit({ restaurantId, client });
+  return { ...(await correctionLimits({ restaurantId, client })), canChange: POLICY_ADMINS.includes(user.role), defaults: { cashierWithManagerLimitCents: DEFAULT_POLICY.cashierWithManagerLimitCents, managerLimitCents: DEFAULT_POLICY.managerLimitCents } };
 }
 
-// Needs a full sign-in with a fresh MFA check. A limit above the default lets a manager's PIN cover what a
-// manager cannot do alone, so only an owner may set that.
-export async function setCashierLimit({ restaurantId, user, limitCents, mfaCode = null, now = new Date() }) {
-  if (!POLICY_ADMINS.includes(user?.role) || user.restaurantId !== restaurantId) throw httpError("Only a restaurant owner or administrator can change this limit.", 403, { code: "CORRECTION_POLICY_ROLE_DENIED" });
-  if (!Number.isSafeInteger(limitCents) || limitCents < 0 || limitCents > 2_000_000_000) throw httpError("Enter the limit in whole cents.", 400, { code: "CORRECTION_AMOUNT_INVALID" });
-  if (limitCents > DEFAULT_POLICY.cashierWithManagerLimitCents && policyRoleFor(user.role) !== "OWNER") throw httpError("Only an owner can raise the limit above the default.", 403, { code: "CORRECTION_POLICY_OWNER_REQUIRED" });
+const MAX_LIMIT_CENTS = 2_000_000_000;
+
+// Changing either limit needs a full sign-in with a fresh MFA check, by an owner or restaurant
+// administrator. Only an owner may raise a limit above its default. The new pair is checked and stored as
+// one policy version under a per-restaurant lock, so two changes at once cannot leave the cashier limit
+// above the manager limit (the database refuses that too).
+export async function setCorrectionLimits({ restaurantId, user, cashierLimitCents, managerLimitCents, mfaCode = null, now = new Date() }) {
+  if (!POLICY_ADMINS.includes(user?.role) || user.restaurantId !== restaurantId) throw httpError("Only a restaurant owner or administrator can change these limits.", 403, { code: "CORRECTION_POLICY_ROLE_DENIED" });
+  const changes = {};
+  if (cashierLimitCents !== undefined && cashierLimitCents !== null) changes.cashierWithManagerLimitCents = cashierLimitCents;
+  if (managerLimitCents !== undefined && managerLimitCents !== null) changes.managerLimitCents = managerLimitCents;
+  const keys = Object.keys(changes);
+  if (!keys.length || keys.some((key) => !Number.isSafeInteger(changes[key]) || changes[key] < 0 || changes[key] > MAX_LIMIT_CENTS)) {
+    throw httpError("Enter the limit in whole cents.", 400, { code: "CORRECTION_AMOUNT_INVALID" });
+  }
+  if (policyRoleFor(user.role) !== "OWNER" && keys.some((key) => changes[key] > DEFAULT_POLICY[key])) throw httpError("Only an owner can raise a limit above its default.", 403, { code: "CORRECTION_POLICY_OWNER_REQUIRED" });
   if (mfaCode) await verifyMfaForUser({ userId: user.id, code: String(mfaCode) });
   else if (!stepUpFresh(user, now.getTime())) throw httpError("Confirm with your authenticator code.", 403, { code: "CORRECTION_STEP_UP_REQUIRED" });
   return prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`correction-limits:${restaurantId}`}))`;
     const last = await tx.financialCorrectionPolicy.findFirst({ where: { restaurantId }, orderBy: { version: "desc" } });
-    const before = (await loadPolicy(tx, restaurantId, now)).cashierWithManagerLimitCents;
-    const row = await tx.financialCorrectionPolicy.create({ data: { restaurantId, version: (last?.version || 0) + 1, policyJson: { ...(last?.policyJson || {}), cashierWithManagerLimitCents: limitCents }, effectiveFrom: now, createdByUserId: user.id } });
-    await tx.auditLog.create({ data: { restaurantId, actorUserId: user.id, action: "finance.correction.cashier_limit_changed", entityType: "FinancialCorrectionPolicy", entityId: row.id, metadataJson: { beforeCents: before, afterCents: limitCents, version: row.version } } });
-    return { cashierWithManagerLimitCents: limitCents, version: row.version };
+    const current = await loadPolicy(tx, restaurantId, new Date());
+    const before = { cashierWithManagerLimitCents: current.cashierWithManagerLimitCents, managerLimitCents: current.managerLimitCents };
+    const after = { ...before, ...changes };
+    if (after.cashierWithManagerLimitCents > after.managerLimitCents) {
+      throw httpError("The cashier limit cannot be higher than the manager limit.", 409, { code: "CORRECTION_LIMIT_ORDER_INVALID", publicDetails: after });
+    }
+    const row = await tx.financialCorrectionPolicy.create({ data: { restaurantId, version: (last?.version || 0) + 1, policyJson: { ...(last?.policyJson || {}), ...after }, effectiveFrom: new Date(), createdByUserId: user.id } });
+    for (const [key, action] of [["cashierWithManagerLimitCents", "finance.correction.cashier_limit_changed"], ["managerLimitCents", "finance.correction.manager_limit_changed"]]) {
+      if (!(key in changes)) continue;
+      await tx.auditLog.create({ data: { restaurantId, actorUserId: user.id, action, entityType: "FinancialCorrectionPolicy", entityId: row.id, metadataJson: { beforeCents: before[key], afterCents: after[key], version: row.version, actorRole: user.role, before, after } } });
+    }
+    return { ...after, version: row.version };
   });
 }
+
+export const setCashierLimit = ({ restaurantId, user, limitCents, mfaCode = null }) =>
+  setCorrectionLimits({ restaurantId, user, cashierLimitCents: limitCents ?? Number.NaN, mfaCode });
 
 // Managers and owners who can authorize on this register: names only.
 export async function registerApprovers({ restaurantId, userId, locationId = null }) {

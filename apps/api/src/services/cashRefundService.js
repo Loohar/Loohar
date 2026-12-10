@@ -8,7 +8,7 @@ import crypto from "crypto";
 import { prisma } from "../config/prisma.js";
 import { normalizeRefundIdempotencyKey, refundIdempotencyKeyHash } from "../modules/orderPayments/checkoutIdempotency.js";
 import { appendCorrection } from "./correctionLedgerService.js";
-import { authorizeCorrection, consumeApprovals } from "./correctionAuthorizationService.js";
+import { authorizeCorrection, consumeApprovals, stepUpOwner } from "./correctionAuthorizationService.js";
 import { notifyCorrectionEvents } from "./correctionNotificationService.js";
 import { POS_PERMISSION, assertPosFeature, assertPosPermission, httpError, requireCashRegisterAccess } from "./posService.js";
 
@@ -53,7 +53,8 @@ export async function refundCashPayment({
   sessionDevice = null,
   correctionKind = null,
   reasonCode = null,
-  approvalIds = []
+  approvalIds = [],
+  mfaCode = null
 }) {
   await assertPosFeature(restaurantId, "POST");
   // A cashier needs no standing refund permission: every cashier refund requires a manager's sign-off below.
@@ -85,6 +86,7 @@ export async function refundCashPayment({
     throw httpError("Only a sale paid in cash at the register can be refunded in cash.", 409, { code: "POS_CASH_REFUND_NOT_CASH_SALE" });
   }
   const keyHash = refundIdempotencyKeyHash({ orderPaymentId: original.id, idempotencyKey: key });
+  const actor = await stepUpOwner(user, mfaCode);
 
   let pendingNotify = null;
   const outcome = await prisma.$transaction(async (tx) => {
@@ -133,7 +135,7 @@ export async function refundCashPayment({
     // with CORRECTION_DENIED or CORRECTION_APPROVAL_REQUIRED before anything is written.
     const ledgerKind = correctionKind === "VOID_ENTERED_IN_ERROR" ? "VOID" : amountCents === payment.totalCents && refundedBeforeCents === 0 ? "REFUND_FULL" : "REFUND_PARTIAL";
     const authz = await authorizeCorrection({
-      tx, restaurantId, locationId, user, kind: ledgerKind, amountCents, orderPaymentId: payment.id, orderId: order.id,
+      tx, restaurantId, locationId, user: actor, kind: ledgerKind, amountCents, orderPaymentId: payment.id, orderId: order.id,
       original: { capturedAt: payment.paidAt || payment.createdAt }, approvalIds, now, shiftClosedAt: null, deviceId: device.id, reasonCode, reasonCodeErrorCode: "POS_CORRECTION_REASON_CODE_INVALID"
     });
     const refundedAfterCents = refundedBeforeCents + amountCents;

@@ -192,49 +192,47 @@ test("reason code is required and must be on the list; small manager refund is a
   S.f.sale = sale;
 });
 
-test("over $50 needs an owner with step-up; approval is bound to the exact amount, single use, never self", async () => {
-  const sale = await cashSale(S.fMgrTill);
+test("over the manager limit needs an owner with step-up; approval is bound to the exact amount, single use, never self", async () => {
+  const sale = await cashSale(S.fMgrTill, [["hundred"], ["hundred"], ["hundred"]], 35000);
+  assert.ok(sale.total > 28000);
   const refund = (amountCents, approvalIds, key = randomBytes(16).toString("hex")) => S.fMgrTill.post("/payments/cash/refund", { orderId: sale.orderId, amountCents, reason: "Wrong order", reasonCode: "WRONG_TENDER", approvalIds }, { "idempotency-key": key });
-  const needs = await refund(6000, []);
-  assert.deepEqual([needs.status, needs.json.code, needs.json.approval.minRole, needs.json.kind], [403, "CORRECTION_APPROVAL_REQUIRED", "OWNER", "REFUND_PARTIAL"]);
+  const needs = await refund(26000, []);
+  assert.deepEqual([needs.status, needs.json.code, needs.json.approval.minRole, needs.json.kind, needs.json.aboveManagerLimit], [403, "CORRECTION_APPROVAL_REQUIRED", "OWNER", "REFUND_PARTIAL", true]);
   assert.equal(await prisma.restaurantRefund.count({ where: { orderPayment: { orderId: sale.orderId } } }), 0, "nothing written while approval is missing");
 
-  const approve = (till, body) => till.post("/corrections/approvals", { orderId: sale.orderId, kind: "REFUND_PARTIAL", amountCents: 6000, requestedByUserId: S.fMgr.id, ...body });
+  const approve = (till, body) => till.post("/corrections/approvals", { orderId: sale.orderId, kind: "REFUND_PARTIAL", amountCents: 26000, requestedByUserId: S.fMgr.id, ...body });
   assert.equal((await approve(S.fMgrTill, {})).json.code, "CORRECTION_SELF_APPROVAL_DENIED");
-  const cashierDenied = await approve(S.fMgrTill, { requestedByUserId: S.fOwner.id });
-  assert.equal(cashierDenied.status, 201, "a manager may record a sign-off for someone else; the engine still needs an owner");
-  const mgrApproval = cashierDenied.json.approvalId;
-  assert.equal((await refund(6000, [mgrApproval])).json.code, "CORRECTION_APPROVAL_REQUIRED", "a manager sign-off is not enough above $50");
+  const forOwner = await approve(S.fMgrTill, { requestedByUserId: S.fOwner.id });
+  assert.equal(forOwner.status, 201, "a manager may record a sign-off for someone else; the engine still needs an owner");
+  assert.equal((await refund(26000, [forOwner.json.approvalId])).json.code, "CORRECTION_APPROVAL_REQUIRED", "a manager sign-off is not enough above the manager limit");
 
   const owner = await approve(S.fOwnerTill, {});
   assert.equal(owner.status, 201, owner.json.code);
   assert.equal(owner.json.stepUpVerified, true, "the owner's session carries a fresh two-step check");
-  const wrongAmount = await refund(6100, [owner.json.approvalId]);
-  assert.equal(wrongAmount.json.code, "CORRECTION_APPROVAL_REQUIRED", "approval for $60.00 does not cover $61.00");
+  const wrongAmount = await refund(26100, [owner.json.approvalId]);
+  assert.equal(wrongAmount.json.code, "CORRECTION_APPROVAL_REQUIRED", "approval for $260.00 does not cover $261.00");
   const key = randomBytes(16).toString("hex");
-  const ok = await refund(6000, [owner.json.approvalId], key);
+  const ok = await refund(26000, [owner.json.approvalId], key);
   assert.equal(ok.status, 201, ok.json.code);
   const entry = await prisma.financialCorrectionEntry.findUnique({ where: { id: ok.json.correctionId } });
   assert.deepEqual(entry.approvalIdsJson, [owner.json.approvalId]);
   const used = await prisma.financialCorrectionApproval.findUnique({ where: { id: owner.json.approvalId } });
   assert.equal(used.consumedByEntryId, entry.id);
-  assert.equal((await refund(6000, [owner.json.approvalId], key)).status, 200, "a retry of the same request replays and needs no second approval");
-  assert.equal((await refund(2000, [owner.json.approvalId])).status, 201, "a refund of $20 is within the manager's own limit");
+  assert.equal((await refund(26000, [owner.json.approvalId], key)).status, 200, "a retry of the same request replays and needs no second approval");
+  assert.equal((await refund(2000, [owner.json.approvalId])).json.code, "CORRECTION_APPROVAL_REQUIRED", "$20 more takes the order past the manager limit, and the used approval covers nothing");
   await assert.rejects(prisma.financialCorrectionApproval.update({ where: { id: used.id }, data: { amountCents: 1 } }), /append-only|already used/);
 });
 
-test("over $250 needs two independent approvers including an owner", async () => {
+test("splitting a refund cannot pass the manager limit: the limit is on the whole order", async () => {
   const sale = await cashSale(S.fMgrTill, [["hundred"], ["hundred"], ["hundred"]], 35000);
-  assert.ok(sale.total > 25000);
-  const body = { orderId: sale.orderId, kind: "REFUND_PARTIAL", amountCents: 26000, requestedByUserId: S.fMgr.id };
-  const o1 = await S.fOwnerTill.post("/corrections/approvals", body);
-  const refund = (ids) => S.fMgrTill.post("/payments/cash/refund", { orderId: sale.orderId, amountCents: 26000, reason: "Large party left", reasonCode: "CUSTOMER_COMPLAINT", approvalIds: ids }, { "idempotency-key": randomBytes(16).toString("hex") });
-  const one = await refund([o1.json.approvalId]);
-  assert.deepEqual([one.status, one.json.code, one.json.approval.count], [403, "CORRECTION_APPROVAL_REQUIRED", 2]);
+  const refund = (till, amountCents, extra = {}) => till.post("/payments/cash/refund", { orderId: sale.orderId, amountCents, reason: "Large party left", reasonCode: "CUSTOMER_COMPLAINT", ...extra }, { "idempotency-key": randomBytes(16).toString("hex") });
+  assert.equal((await refund(S.fMgrTill, 20000)).status, 201, "within the manager's own limit");
+  assert.equal((await refund(S.fMgrTill, 5001)).json.code, "CORRECTION_APPROVAL_REQUIRED", "one cent past $250 in total");
+  assert.equal((await refund(S.fMgrTill, 5000)).status, 201, "up to and including $250 in total");
+  assert.equal((await refund(S.fMgrTill, 1)).json.code, "CORRECTION_APPROVAL_REQUIRED", "nothing more without an owner");
   S.fOwner2Till = await openRegister(S.f, S.fOwner2, "till-f", 0, S.fMgrTill.device);
-  const o2 = await S.fOwner2Till.post("/corrections/approvals", body);
-  const two = await refund([o1.json.approvalId, o2.json.approvalId]);
-  assert.equal(two.status, 201, two.json.code);
+  const byOwner = await refund(S.fOwner2Till, 1000);
+  assert.equal(byOwner.status, 201, `${byOwner.json.code} ${byOwner.json.error}`);
 });
 
 test("a closed business day needs an owner even for a small refund, and notifies owners", async () => {
