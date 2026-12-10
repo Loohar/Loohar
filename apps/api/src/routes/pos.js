@@ -48,6 +48,7 @@ import {
 import { refundCashPayment } from "../services/cashRefundService.js";
 import { refundCardPaymentAtRegister } from "../services/cardRefundService.js";
 import { voidUnpaidOrder } from "../services/orderVoidService.js";
+import { buildReceiptPayload, receiptOrderInclude } from "../services/orderWorkflowService.js";
 import { addItemsToOpenOrder, assignCheckTable, changeItemInstructions, getCheck } from "../services/posOpenCheckService.js";
 import { addCorrectionNote, listCorrections } from "../services/financialCorrectionService.js";
 import { approveCorrectionRequest, approveCorrectionWithManagerPin, cashierLimit, correctionLimitsForSettings, registerApprovers, setCashierLimit, setCorrectionLimits } from "../services/correctionAuthorizationService.js";
@@ -1074,6 +1075,15 @@ router.post("/:restaurantId/pos/shifts/:shiftId/clock-out", requirePosSession, a
 
 router.get("/:restaurantId/pos/orders/:orderId/receipt", posReadLimiter, requirePosSession, async (req, res, next) => {
   try {
+    // ?document=current returns the order as it reads now, for the register to show on screen: a final
+    // receipt once paid, a guest check before that. It leaves the guest's tracking link as it was.
+    if (req.query.document === "current") {
+      const order = await prisma.order.findFirst({ where: { id: req.params.orderId, restaurantId: req.resolvedRestaurantId }, include: receiptOrderInclude() });
+      if (!order) throw httpError("Order not found.", 404);
+      const status = order.restaurantOrderPayment?.status || order.payment?.status;
+      const paid = ["PAID", "PARTIALLY_REFUNDED", "REFUNDED"].includes(status);
+      return res.json({ document: buildReceiptPayload(order, { kind: paid ? "receipt" : "guest" }) });
+    }
     const receipt = await prisma.posReceipt.findFirst({
       where: { restaurantId: req.resolvedRestaurantId, orderId: req.params.orderId },
       orderBy: { createdAt: "desc" }

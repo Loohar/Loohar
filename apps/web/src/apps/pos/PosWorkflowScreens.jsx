@@ -633,7 +633,7 @@ export function PaymentProcessingScreen({ order, amountReceivedCents = 0, onFirs
   );
 }
 
-export function PaymentResultScreen({ success, order, changeDueCents, amountPaidCents = 0, cashTenderedCents = 0, paymentMethod = "Cash", message, onComplete, onRetry, onFirstRender }) {
+export function PaymentResultScreen({ success, order, changeDueCents, amountPaidCents = 0, cashTenderedCents = 0, paymentMethod = "Cash", message, onComplete, onRetry, onFirstRender, onReceipt = null }) {
   const firstRenderReportedRef = useRef(false);
   useLayoutEffect(() => {
     if (firstRenderReportedRef.current) return;
@@ -646,6 +646,7 @@ export function PaymentResultScreen({ success, order, changeDueCents, amountPaid
       <h2>{success ? "Payment complete" : "Payment needs attention"}</h2>
       <p>{message || (success ? `${order?.orderNumber || "Order"} is ready for its final receipt.` : "No payment was recorded. Choose a payment method and try again.")}</p>
       {success ? <><dl className="pos-payment-summary"><div><dt>Order</dt><dd>{order?.orderNumber || order?.id || "Order"}</dd></div><div><dt>Payment method</dt><dd>{paymentMethod}</dd></div><div><dt>Cash received</dt><dd>{money(cashTenderedCents)}</dd></div><div><dt>Amount paid</dt><dd>{money(amountPaidCents)}</dd></div></dl><p className="pos-change-callout">Change due <strong>{money(changeDueCents)}</strong></p></> : null}
+      {success && onReceipt ? <button className="button-muted" type="button" onClick={onReceipt}><ReceiptText size={18} />View receipt</button> : null}
       <button className="button-primary" type="button" onClick={success ? onComplete : onRetry}>{success ? "Done" : "Try another method"}</button>
     </section>
   );

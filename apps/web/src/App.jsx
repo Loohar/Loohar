@@ -8612,6 +8612,8 @@ function RestaurantKioskShell({ apiOnline, apiMode, authReady, token, user, rest
 }
 
 export function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, user, restaurantId, restaurantSlug, profile = {}, kioskOnly = false, pinRegister = null }) {
+  // The PIN register has no router of its own, so it shows a receipt in place of the current screen.
+  const [receiptOrder, setReceiptOrder] = useState(null);
   const restaurantKey = restaurantSlug || profile.slug || user?.restaurantSlug || restaurantId;
   const posBasePath = restaurantKey ? `/api/restaurants/${restaurantKey}/pos` : "";
   // On a PIN register an unsent cart belongs to the employee who built it; switching never hands it over.
@@ -9378,6 +9380,11 @@ export function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, u
   }, [categoriesForRegister, selectedCategory]);
   const activeDevice = config?.device;
   const activeShift = config?.shift;
+
+  // A PIN sign-in arrives already unlocked, so nothing else asks for the held and open orders.
+  useEffect(() => {
+    if (pinRegister && activeDevice?.id && apiOnline) void loadOrderLists();
+  }, [activeDevice?.id, apiOnline]);
   // Only this register's drawer: the open shift's, or the assigned one. Never another register's.
   const currentCashDrawer = posRegisterDrawer(config);
   const offlineCashReady = Boolean(
@@ -9919,12 +9926,14 @@ export function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, u
 
   function openGuestCheck() {
     if (!lastOrder?.id) return setError("Submit an order before printing a guest check.");
+    if (pinRegister) return setReceiptOrder(lastOrder);
     const restaurantBasePath = restaurantKey ? `/restaurant/${restaurantKey}` : "/restaurant";
     navigateInApp(`${restaurantBasePath}/orders/${encodeURIComponent(lastOrder.id)}/receipt?kind=guest`);
   }
 
   function openFinalReceipt() {
     if (!lastOrder?.id) return setError("Complete an order before printing its final receipt.");
+    if (pinRegister) return setReceiptOrder(lastOrder);
     const restaurantBasePath = restaurantKey ? `/restaurant/${restaurantKey}` : "/restaurant";
     navigateInApp(`${restaurantBasePath}/orders/${encodeURIComponent(lastOrder.id)}/receipt?kind=final`);
   }
@@ -10539,6 +10548,7 @@ export function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, u
 
   function openOrderReceipt(order) {
     if (!order?.id) return;
+    if (pinRegister) return setReceiptOrder(order);
     setLastOrder(order);
     const restaurantBasePath = restaurantKey ? `/restaurant/${restaurantKey}` : "/restaurant";
     navigateInApp(`${restaurantBasePath}/orders/${encodeURIComponent(order.id)}/receipt?kind=guest`);
@@ -10649,7 +10659,7 @@ export function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, u
           openCount={openOrders.length}
           recentCount={recentOrders.length}
           onNewOrder={beginNewOrder}
-          onHeld={() => dispatchWorkflow({ type: POS_EVENT.VIEW_HELD_ORDERS })}
+          onHeld={() => { loadOrderLists(); dispatchWorkflow({ type: POS_EVENT.VIEW_HELD_ORDERS }); }}
           onOpen={() => openOrderList("open")}
           onRecent={() => openOrderList("recent")}
           onReprint={() => openOrderList("recent")}
@@ -10806,6 +10816,7 @@ export function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, u
           onComplete={finishPaidOrder}
           onRetry={() => dispatchWorkflow({ type: POS_EVENT.SELECT_PAYMENT })}
           onFirstRender={reportPaymentResultRender}
+          onReceipt={lastOrder?.id && !lastOrder.offlinePendingSync ? openFinalReceipt : null}
         />
       );
       break;
@@ -10994,7 +11005,13 @@ export function RestaurantPosWorkspace({ apiOnline, apiMode, authReady, token, u
       {posMenuState.status === POS_MENU_STATUS.REFRESHING ? <div className="pos-menu-state refreshing" role="status">Refreshing the menu in the background...</div> : null}
       {workflow.invalidTransition && import.meta.env.DEV ? <div className="pos-menu-state stale" role="status">Development warning: blocked invalid transition from {workflow.invalidTransition.from} via {workflow.invalidTransition.event}.</div> : null}
 
-      {workflowScreen}
+      {receiptOrder ? (
+        <RegisterReceiptScreen
+          order={receiptOrder}
+          load={async () => (await posApi(`/orders/${encodeURIComponent(receiptOrder.id)}/receipt?document=current`)).document}
+          onBack={() => setReceiptOrder(null)}
+        />
+      ) : workflowScreen}
 
       {customizingItem ? (
         <div className="pos-modifier-dialog" role="dialog" aria-modal="true" aria-label={`${editingCartLineId ? "Modify" : "Customize"} ${customizingItem.name}`}>
@@ -11286,6 +11303,44 @@ function ReceiptPrintDocument({ receipt }) {
   );
 }
 
+const NATIVE_PRINT_UNAVAILABLE = "Printing from this app is not available yet. Nothing was sent to a printer. Print this receipt from the web back office.";
+
+function RegisterReceiptScreen({ order, load, onBack }) {
+  const [receipt, setReceipt] = useState(null);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    load().then((next) => { if (!cancelled) setReceipt(next); }).catch((loadError) => { if (!cancelled) setError(loadError.message); });
+    return () => { cancelled = true; };
+  }, [order.id]);
+
+  // The app's web view has no print dialog: window.print() does nothing there, so say so.
+  function print() {
+    if (isNativeAppShell()) setMessage(NATIVE_PRINT_UNAVAILABLE);
+    else window.print();
+  }
+
+  return (
+    <div className="receipt-preview-shell" data-testid="register-receipt">
+      <div className="receipt-toolbar">
+        <div>
+          <p className="eyebrow">Receipt</p>
+          <h2 className="panel-title">{order.orderNumber || "Order"}</h2>
+        </div>
+        <div className="receipt-toolbar-actions">
+          <button className="button-muted" type="button" onClick={onBack}>Back</button>
+          <button className="button-primary" type="button" onClick={print} disabled={!receipt}><ReceiptText size={16} />Print</button>
+        </div>
+      </div>
+      <InlineError message={error} />
+      {message ? <div className="rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-bold text-amber-800" role="alert">{message}</div> : null}
+      {receipt ? <ReceiptPrintDocument receipt={receipt} /> : error ? null : <AppLoadingState />}
+    </div>
+  );
+}
+
 function RestaurantReceiptPreviewPage({ apiOnline, token, restaurantId, orderId, onBack, user = null }) {
   const initialQuery = new window.URLSearchParams(window.location.search);
   const [selectedFormat, setSelectedFormat] = useState(initialQuery.get("format") === "58mm" ? "58mm" : "80mm");
@@ -11326,6 +11381,13 @@ function RestaurantReceiptPreviewPage({ apiOnline, token, restaurantId, orderId,
   async function requestPrint({ reprint = reprintRequested } = {}) {
     if (!apiOnline || !token) {
       setError("Live API is required to preview and print receipts.");
+      return;
+    }
+    // Without a configured printer queue the only way out is window.print(), which does nothing in the
+    // apps. Say so, and do not record a print that cannot happen.
+    if (isNativeAppShell() && !printQueueEnabled) {
+      setMessage("");
+      setError(NATIVE_PRINT_UNAVAILABLE);
       return;
     }
     setPrinting(true);
