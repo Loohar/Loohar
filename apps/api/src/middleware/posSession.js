@@ -1,5 +1,6 @@
 import { prisma } from "../config/prisma.js";
 import { verifyPosSessionToken } from "../utils/tokens.js";
+import { issuedSinceLastRevocation } from "../utils/deviceRevocation.js";
 import { POS_SESSION_DEVICE_TYPES } from "../../../shared/planEntitlements.js";
 
 function deny(res, error, code = "POS_SESSION_REQUIRED") {
@@ -40,11 +41,12 @@ export async function requirePosSession(req, res, next) {
           name: true,
           deviceType: true,
           status: true,
-          cashDrawerId: true
+          cashDrawerId: true,
+          revokedAt: true
         }
       })
     ]);
-    if (!staff || !device || !POS_SESSION_DEVICE_TYPES.includes(device.deviceType)) {
+    if (!staff || !device || !POS_SESSION_DEVICE_TYPES.includes(device.deviceType) || !issuedSinceLastRevocation(payload, device)) {
       return deny(res, "The employee or register is no longer authorized.", "POS_SESSION_REVOKED");
     }
     if ((payload.locationId || null) !== (device.locationId || null)) {

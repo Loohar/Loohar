@@ -29,6 +29,7 @@ import {
   posConfig,
   posMenu,
   posMenuAvailabilityDiagnostics,
+  reactivatePosDevice,
   reconcilePosOfflineCashTransaction,
   registerPosDevice,
   resolveRestaurantForPos,
@@ -120,6 +121,14 @@ const posPinLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: "Too many POS PIN attempts. Please wait before trying again.", code: "RATE_LIMITED" }
+});
+
+const deviceReactivateLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  limit: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many device reactivation attempts. Please wait before trying again.", code: "RATE_LIMITED" }
 });
 
 const posOfflineReconcileLimiter = rateLimit({
@@ -688,6 +697,20 @@ router.post("/:restaurantId/pos/devices", async (req, res, next) => {
       fingerprint: deviceContext(req).fingerprint
     });
     res.status(201).json({ device: publicDevice(device) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post("/:restaurantId/pos/devices/:deviceId/reactivate", deviceReactivateLimiter, async (req, res, next) => {
+  try {
+    const device = await reactivatePosDevice({
+      restaurantId: req.resolvedRestaurantId,
+      user: req.user,
+      deviceId: req.params.deviceId,
+      reason: req.body?.reason
+    });
+    res.json({ device: publicDevice(device) });
   } catch (error) {
     next(error);
   }

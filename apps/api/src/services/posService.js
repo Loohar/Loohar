@@ -17,6 +17,7 @@ import {
   verifyPosOfflineConfigurationProof,
   verifyPosOfflineMenuItemProof
 } from "../utils/tokens.js";
+import { deviceRevocationEpoch, issuedSinceLastRevocation } from "../utils/deviceRevocation.js";
 import {
   POS_OFFLINE_SCHEMA_VERSION,
   calculatePosPricingSnapshot,
@@ -127,6 +128,7 @@ const POS_CUSTOMER_FIELDS = new Set([
   "headcount"
 ]);
 const POS_DEVICE_TOUCH_INTERVAL_MS = 60 * 1000;
+const SHUT_OFF_STATUSES = ["REVOKED", "SUSPENDED"];
 const POS_OFFLINE_CONFIGURATION_TTL_MS = 72 * 60 * 60 * 1000;
 const POS_TAX_CONFIGURATION_REQUIRED_MESSAGE = "Tax configuration is required before this location can process sales.";
 
@@ -497,6 +499,7 @@ export async function unlockPosDevice({ restaurantId, user, pin, deviceId, finge
       restaurantId,
       staffId: staff.id,
       deviceId: device.id,
+      deviceEpoch: deviceRevocationEpoch(device),
       locationId
     }),
     device: { id: device.id, name: device.name, locationId },
@@ -829,6 +832,7 @@ export async function posConfig({ restaurant, user, deviceId, fingerprint, entit
   const offlineConfigurationProof = offlineSnapshot
     ? signPosOfflineConfigurationProof({
         ...offlineSnapshot,
+        deviceEpoch: deviceRevocationEpoch(device),
         configurationVersion,
         validUntil: offlineValidUntil.toISOString()
       })
@@ -2005,6 +2009,9 @@ function validatePosOfflineTransaction({ transaction, restaurantId, user, sessio
     transaction.completedAt,
     "POS_OFFLINE_CONFIGURATION_PROOF_INVALID"
   );
+  if (!issuedSinceLastRevocation(configurationProof, sessionDevice)) {
+    throw posOfflineError("This register was revoked after the offline configuration was issued.", "POS_OFFLINE_CONFIGURATION_REVOKED", 403);
+  }
   const completedAt = new Date(transaction.completedAt);
   for (const [field, expected] of Object.entries({
     restaurantId,
@@ -2654,6 +2661,77 @@ async function writeWithinDeviceEntitlement({ restaurantId, previous, next }, wr
   });
 }
 
+// A revoked or suspended device stays off until reactivatePosDevice is called for it. A revoked device
+// that was parked in another non-active status counts too, so no intermediate status launders it.
+function isShutOff(device) {
+  return SHUT_OFF_STATUSES.includes(device.status) || (device.status !== "ACTIVE" && Boolean(device.revokedAt));
+}
+
+function assertNotShutOff(device) {
+  if (!device || !isShutOff(device)) return;
+  if (device.status === "SUSPENDED") {
+    throw httpError("This device is suspended. An owner or manager must reactivate it before it can be used again.", 409, { code: "POS_DEVICE_SUSPENDED" });
+  }
+  throw httpError("This device was revoked. An owner or manager must reactivate it before it can be used again.", 409, { code: "POS_DEVICE_REVOKED" });
+}
+
+// Revoking is always allowed. Any other status change is refused while the device is shut off.
+function assertStatusChangeAllowed(device, status) {
+  if (status && status !== "REVOKED" && status !== device.status) assertNotShutOff(device);
+}
+
+// Every write that can touch a device's status locks the row first and decides on what it reads under the
+// lock, so a revocation that lands while a registration or edit is in flight is never overwritten.
+function withLockedDevice(client, { restaurantId, deviceId }, write) {
+  const run = async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "PosDevice" WHERE id = ${deviceId} AND "restaurantId" = ${restaurantId} FOR UPDATE`;
+    const current = await tx.posDevice.findFirst({ where: { id: deviceId, restaurantId } });
+    if (!current) throw httpError("POS device not found.", 404);
+    return write(tx, current);
+  };
+  return client === prisma ? prisma.$transaction(run) : run(client);
+}
+
+// The only way a revoked or suspended device becomes active again. It moves the revocation epoch forward,
+// so every register session and offline configuration issued before stays refused, and drops the kiosk PIN.
+export async function reactivatePosDevice({ restaurantId, user, deviceId, reason }) {
+  await assertPosFeature(restaurantId, "POST");
+  await assertPosPermission(user, restaurantId, POS_PERMISSION.MANAGE_DEVICES);
+  const why = typeof reason === "string" ? reason.trim() : "";
+  if (why.length < 10 || why.length > 300) throw httpError("Give a reason of 10 to 300 characters.", 400, { code: "DEVICE_REASON_REQUIRED" });
+  const device = await prisma.posDevice.findFirst({ where: { id: deviceId, restaurantId } });
+  if (!device) throw httpError("POS device not found.", 404, { code: "DEVICE_NOT_FOUND" });
+  if (!isShutOff(device)) throw httpError("Only a revoked or suspended device can be reactivated.", 409, { code: "POS_DEVICE_NOT_SHUT_OFF" });
+  return writeWithinDeviceEntitlement({ restaurantId, previous: device, next: { deviceType: device.deviceType, status: "ACTIVE" } }, (client) =>
+    withLockedDevice(client, { restaurantId, deviceId: device.id }, async (tx, current) => {
+      // A newer revocation or another reactivation since the request was read wins.
+      if (current.status !== device.status || deviceRevocationEpoch(current) !== deviceRevocationEpoch(device)) {
+        throw httpError("This device changed while it was being reactivated. Refresh and try again.", 409, { code: "POS_DEVICE_CHANGED" });
+      }
+      const updated = await tx.posDevice.update({
+        where: { id: current.id },
+        data: {
+          status: "ACTIVE",
+          revokedAt: new Date(Math.max(Date.now(), deviceRevocationEpoch(current) + 1)),
+          kioskModeEnabled: false,
+          kioskExitPinHash: null,
+          kioskExitPinUpdatedAt: null
+        }
+      });
+      await tx.auditLog.create({
+        data: {
+          actorUserId: user.id,
+          restaurantId,
+          action: "pos.device.reactivated",
+          entityType: "PosDevice",
+          entityId: current.id,
+          metadataJson: { reason: why, previousStatus: current.status, previousRevokedAt: current.revokedAt?.toISOString() || null }
+        }
+      });
+      return updated;
+    }));
+}
+
 export async function registerPosDevice({ restaurantId, user, body, fingerprint }) {
   await assertPosFeature(restaurantId, "POST");
   await assertPosPermission(user, restaurantId, POS_PERMISSION.MANAGE_DEVICES);
@@ -2661,7 +2739,9 @@ export async function registerPosDevice({ restaurantId, user, body, fingerprint 
   if (!fingerprintHash) throw httpError("Device fingerprint is required.", 400);
   const deviceType = body?.deviceType || "POS_KIOSK";
   const locationId = await assertRestaurantLocation(prisma, restaurantId, body?.locationId || null);
-  const existingDevice = await prisma.posDevice.findFirst({ where: { restaurantId, deviceFingerprintHash: fingerprintHash }, select: { cashDrawerId: true } });
+  const existingDevice = await prisma.posDevice.findFirst({ where: { restaurantId, deviceFingerprintHash: fingerprintHash }, select: { cashDrawerId: true, status: true, revokedAt: true } });
+  // Registering the same hardware again must never undo a revocation or a suspension.
+  assertNotShutOff(existingDevice);
   const cashDrawer = deviceType !== "MAIN_TERMINAL"
     ? null
     : body?.cashDrawerId
@@ -2674,6 +2754,7 @@ export async function registerPosDevice({ restaurantId, user, body, fingerprint 
     deviceType,
     deviceFingerprintHash: fingerprintHash,
     status: body?.status || "ACTIVE",
+    revokedAt: body?.status === "REVOKED" ? new Date() : undefined,
     cardPaymentsEnabled: Boolean(body?.cardPaymentsEnabled),
     // Never write null over a drawer this caller simply did not resolve: a concurrent registration
     // of the same terminal may have attached one between the two reads above, and clobbering it
@@ -2686,7 +2767,10 @@ export async function registerPosDevice({ restaurantId, user, body, fingerprint 
   };
   const existing = await prisma.posDevice.findFirst({ where: { restaurantId, deviceFingerprintHash: fingerprintHash } });
   let device = await writeWithinDeviceEntitlement({ restaurantId, previous: existing, next: data }, (client) => (existing
-    ? client.posDevice.update({ where: { id: existing.id }, data })
+    ? withLockedDevice(client, { restaurantId, deviceId: existing.id }, (tx, current) => {
+      assertNotShutOff(current);
+      return tx.posDevice.update({ where: { id: current.id }, data });
+    })
     : client.posDevice.create({ data })));
   // A drawer is created only once the device row exists, so concurrent registrations of the same
   // terminal cannot each leave one behind (L-21).
@@ -2710,6 +2794,7 @@ export async function updatePosDevice({ restaurantId, user, deviceId, body }) {
   await assertPosPermission(user, restaurantId, POS_PERMISSION.MANAGE_DEVICES);
   const device = await prisma.posDevice.findFirst({ where: { id: deviceId, restaurantId } });
   if (!device) throw httpError("POS device not found.", 404);
+  assertStatusChangeAllowed(device, body?.status);
   const locationId = body?.locationId === undefined
     ? device.locationId
     : await assertRestaurantLocation(prisma, restaurantId, body.locationId || null);
@@ -2732,17 +2817,20 @@ export async function updatePosDevice({ restaurantId, user, deviceId, body }) {
     drawerNeeded = !usable;
   }
   const next = { deviceType, status: body?.status || device.status };
-  const updated = await writeWithinDeviceEntitlement({ restaurantId, previous: device, next }, (client) => client.posDevice.update({
-    where: { id: device.id },
-    data: {
-      name: body?.name ? String(body.name).slice(0, 120) : undefined,
-      deviceType: body?.deviceType || undefined,
-      status: body?.status || undefined,
-      locationId: body?.locationId === undefined ? undefined : locationId,
-      cashDrawerId,
-      cardPaymentsEnabled: body?.cardPaymentsEnabled === undefined ? undefined : Boolean(body.cardPaymentsEnabled),
-      revokedAt: body?.status === "REVOKED" ? new Date() : undefined
-    }
+  const updated = await writeWithinDeviceEntitlement({ restaurantId, previous: device, next }, (client) => withLockedDevice(client, { restaurantId, deviceId: device.id }, (tx, current) => {
+    assertStatusChangeAllowed(current, body?.status);
+    return tx.posDevice.update({
+      where: { id: current.id },
+      data: {
+        name: body?.name ? String(body.name).slice(0, 120) : undefined,
+        deviceType: body?.deviceType || undefined,
+        status: body?.status || undefined,
+        locationId: body?.locationId === undefined ? undefined : locationId,
+        cashDrawerId,
+        cardPaymentsEnabled: body?.cardPaymentsEnabled === undefined ? undefined : Boolean(body.cardPaymentsEnabled),
+        revokedAt: body?.status === "REVOKED" ? new Date() : undefined
+      }
+    });
   }));
   // Same as registration: the drawer is created after the device row is written, under an optimistic
   // condition, so concurrent promotions of one terminal cannot each leave a drawer behind (L-21).

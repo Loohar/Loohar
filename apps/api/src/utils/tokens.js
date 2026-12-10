@@ -58,7 +58,7 @@ export function verifyRefreshToken(token) {
   return jwt.verify(token, refreshSecret(), { algorithms: ["HS256"] });
 }
 
-export function signPosSessionToken({ userId, restaurantId, staffId, deviceId, locationId, sessionId = null }) {
+export function signPosSessionToken({ userId, restaurantId, staffId, deviceId, deviceEpoch = 0, locationId, sessionId = null }) {
   return jwt.sign(
     {
       sub: userId,
@@ -68,6 +68,8 @@ export function signPosSessionToken({ userId, restaurantId, staffId, deviceId, l
       restaurantId,
       staffId,
       deviceId,
+      // Ties the session to the device's last revocation, so a revocation ends it for good.
+      deviceEpoch,
       locationId: locationId || null
     },
     accessSecret(),
