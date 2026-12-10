@@ -145,7 +145,7 @@ export default function RegisterGate({ children }) {
       ) : (
         <form className="panel flex flex-col gap-3" onSubmit={(event) => { event.preventDefault(); run(async () => { const next = await client.signIn(person.staffId, pin); setPin(""); setPerson(null); lastTouch.current = Date.now(); setSession(next); }); }}>
           <h2 className="font-bold">{person.name}</h2>
-          <p className="text-center text-3xl tracking-widest" aria-label={`${pin.length} digits entered`}>{"•".repeat(pin.length) || " "}</p>
+          <p className="min-h-9 text-center text-3xl tracking-widest" aria-label={`${pin.length} digits entered`}>{"•".repeat(pin.length) || " "}</p>
           <div className="grid grid-cols-3 gap-2">
             {KEYS.map((key) => (
               <button key={key} className="button-muted min-h-14 justify-center text-xl" type="button"
