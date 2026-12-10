@@ -284,7 +284,8 @@
     "test:native-ui": "node scripts/test-native-ui.mjs",
     "test:android-ui": "node scripts/test-android-ui.mjs",
     "test:tax-address": "node --test scripts/tax-address-test.mjs",
-    "test:pos-device-revocation-db": "node --test scripts/pos-device-revocation-db-test.mjs"
+    "test:pos-device-revocation-db": "node --test scripts/pos-device-revocation-db-test.mjs",
+    "test:secret-exposure-db": "node --test scripts/secret-exposure-db-test.mjs"
   },
   "devDependencies": {
     "jsqr": "^1.4.0",

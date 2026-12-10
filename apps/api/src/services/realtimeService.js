@@ -4,6 +4,7 @@ import { entitlementDecision, FEATURE } from "../config/entitlements.js";
 import { authenticateAccessToken } from "../middleware/auth.js";
 import { allowedLocationIdsForUser } from "./staffLocationAccess.js";
 import { loadRestaurantEntitlements } from "../middleware/entitlements.js";
+import { sanitizeSensitiveFields } from "../utils/sanitize.js";
 
 let ioRef = null;
 const SOCKET_SESSION_RECHECK_MS = 30_000;
@@ -290,8 +291,10 @@ export function emitOrderUpdate(order) {
 
 export function emitDeliveryUpdate(delivery) {
   if (!ioRef) return;
-  ioRef.to(restaurantRoom(delivery.restaurantId)).emit("delivery:update", delivery);
-  if (delivery.driverId) ioRef.to(`driver:${delivery.driverId}`).emit("delivery:update", delivery);
+  // A delivery carries the driver's account row: remove stored secrets, as responses already do.
+  const payload = sanitizeSensitiveFields(delivery);
+  ioRef.to(restaurantRoom(delivery.restaurantId)).emit("delivery:update", payload);
+  if (delivery.driverId) ioRef.to(`driver:${delivery.driverId}`).emit("delivery:update", payload);
 }
 
 export function emitKitchenUpdate(order) {

@@ -1,4 +1,8 @@
 const responseSensitiveKeys = new Set([
+  "posPinHash",
+  "deviceFingerprintHash",
+  "registrationTokenHash",
+  "kioskExitPinHash",
   "password",
   "passwordHash",
   "hashedPassword",
