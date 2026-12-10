@@ -72,7 +72,7 @@ export function verifyRefreshToken(token) {
   return jwt.verify(token, refreshSecret(), { algorithms: ["HS256"] });
 }
 
-export function signPosSessionToken({ userId, restaurantId, staffId, deviceId, locationId, sessionId = null }) {
+export function signPosSessionToken({ userId, restaurantId, staffId, deviceId, locationId, sessionId = null, deviceGeneration = 0 }) {
   return jwt.sign(
     {
       sub: userId,
@@ -82,6 +82,8 @@ export function signPosSessionToken({ userId, restaurantId, staffId, deviceId, l
       restaurantId,
       staffId,
       deviceId,
+      // A reactivated device starts a new generation, so tokens from before are refused.
+      deviceGeneration,
       locationId: locationId || null
     },
     accessSecret(),

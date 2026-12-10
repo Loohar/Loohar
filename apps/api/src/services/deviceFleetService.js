@@ -1,5 +1,6 @@
 import { prisma } from "../config/prisma.js";
 import { recordAudit } from "./auditService.js";
+import { endDeviceAccess } from "./deviceCredentialService.js";
 
 import { DEVICE_ONLINE_MS, DEVICE_STALE_MS, connectivityState, evaluateConnectivityAlert, parseTelemetry } from "./deviceConnectivity.js";
 
@@ -80,8 +81,9 @@ export async function revokeDeviceByAdmin({ deviceId, adminUserId, reason }) {
   if (!device) { const e = new Error("Device not found."); e.status = 404; e.code = "DEVICE_NOT_FOUND"; throw e; }
   const why = String(reason || "").trim();
   if (why.length < 10 || why.length > 300) { const e = new Error("Give a reason of 10 to 300 characters."); e.status = 400; e.code = "DEVICE_REASON_REQUIRED"; throw e; }
-  await prisma.posDevice.update({ where: { id: device.id }, data: { status: "REVOKED", revokedAt: new Date() } });
-  await prisma.posDeviceCredential.updateMany({ where: { restaurantId: device.restaurantId, deviceId: device.id, status: "ACTIVE" }, data: { status: "REVOKED", revokedAt: new Date(), revokedReason: "device revoked by administrator" } });
+  const now = new Date();
+  await prisma.posDevice.update({ where: { id: device.id }, data: { status: "REVOKED", revokedAt: now, platformRevokedAt: now } });
+  await endDeviceAccess({ restaurantId: device.restaurantId, deviceId: device.id, reason: "device revoked by administrator" });
   await recordAudit({ actorUserId: adminUserId, restaurantId: device.restaurantId, action: "device.revoked.by_admin", entityType: "PosDevice", entityId: device.id, metadata: { reason: why, previousStatus: device.status } });
   return { id: device.id, status: "REVOKED" };
 }

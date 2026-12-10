@@ -14,7 +14,8 @@ import { clearMfa } from "../services/mfaService.js";
 import { sendAccountSetupEmail } from "../services/accountAccessService.js";
 import { ADMIN_ROLES, stepUpIsFresh, STEP_UP_WINDOW_MS as STEP_UP_MS, APPROVAL_ACTIONS, APPROVAL_TTL_MS, detailHash, effectiveAdminRole, enforceAdminPolicy } from "../services/adminAccess.js";
 import { verifyMfaForUser } from "../services/mfaService.js";
-import { listFleet, revokeDeviceByAdmin } from "../services/deviceFleetService.js";
+import { listFleet, publicDevice, revokeDeviceByAdmin } from "../services/deviceFleetService.js";
+import { reactivatePosDevice } from "../services/posService.js";
 import { decideCommand, listCommands, requestCommand } from "../services/deviceCommandService.js";
 import { endSupportSession, listSupportSessions, startSupportSession } from "../services/supportSessionService.js";
 import { revokeAllUserSessions, revokeRestaurantSessions } from "../services/authSessionService.js";
@@ -602,6 +603,18 @@ router.get("/devices", async (req, res, next) => {
 router.post("/devices/:deviceId/revoke", async (req, res, next) => {
   try {
     res.json({ device: await revokeDeviceByAdmin({ deviceId: req.params.deviceId, adminUserId: req.user.id, reason: req.body?.reason }) });
+  } catch (error) {
+    if (error.status && error.code) return res.status(error.status).json({ error: error.message, code: error.code });
+    next(error);
+  }
+});
+// The only way to bring back a device Loohar revoked.
+router.post("/devices/:deviceId/reactivate", async (req, res, next) => {
+  try {
+    const found = await prisma.posDevice.findUnique({ where: { id: req.params.deviceId }, select: { id: true, restaurantId: true } });
+    if (!found) return res.status(404).json({ error: "Device not found.", code: "DEVICE_NOT_FOUND" });
+    const device = await reactivatePosDevice({ restaurantId: found.restaurantId, actorUserId: req.user.id, deviceId: found.id, reason: req.body?.reason, byPlatform: true });
+    res.json({ device: publicDevice(device) });
   } catch (error) {
     if (error.status && error.code) return res.status(error.status).json({ error: error.message, code: error.code });
     next(error);

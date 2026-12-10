@@ -40,11 +40,12 @@ export async function requirePosSession(req, res, next) {
           name: true,
           deviceType: true,
           status: true,
-          cashDrawerId: true
+          cashDrawerId: true,
+          sessionGeneration: true
         }
       })
     ]);
-    if (!staff || !device || !POS_SESSION_DEVICE_TYPES.includes(device.deviceType)) {
+    if (!staff || !device || !POS_SESSION_DEVICE_TYPES.includes(device.deviceType) || (payload.deviceGeneration || 0) !== device.sessionGeneration) {
       return deny(res, "The employee or register is no longer authorized.", "POS_SESSION_REVOKED");
     }
     if ((payload.locationId || null) !== (device.locationId || null)) {

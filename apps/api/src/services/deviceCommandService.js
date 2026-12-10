@@ -123,7 +123,8 @@ export async function acknowledgeCommand({ restaurantId, deviceId, commandId, re
   await audit({ actorUserId: null, restaurantId, action: "device.command.acknowledged", entityType: "PosDeviceCommand", entityId: commandId, metadata: { deviceId, commandType: command?.commandType, result, before: { commandStatus: command?.status }, after: { commandStatus: status } } });
   if (result === "ok" && command?.commandType === "revoke_credentials") {
     await revokeDeviceCredentials({ restaurantId, deviceId, actorUserId: command.approvedByUserId || command.requestedByUserId, reason: "Revoked by approved remote command", now, db, audit });
-    await db.posDevice.updateMany({ where: { id: deviceId, restaurantId }, data: { status: "REVOKED", revokedAt: new Date(now) } });
+    // Remote commands are issued by Loohar administrators, so this is a platform revocation.
+    await db.posDevice.updateMany({ where: { id: deviceId, restaurantId }, data: { status: "REVOKED", revokedAt: new Date(now), platformRevokedAt: new Date(now) } });
   }
   return { id: commandId, status };
 }

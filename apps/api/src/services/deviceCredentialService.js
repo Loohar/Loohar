@@ -87,6 +87,13 @@ export async function rotateDeviceCredential({ auth, now = Date.now(), db = pris
   return issued;
 }
 
+// Ends everything a device holds: credentials, unused activation codes and signed-in PIN sessions.
+export async function endDeviceAccess({ restaurantId, deviceId, reason, now = Date.now(), db = prisma }) {
+  await db.posDeviceCredential.updateMany({ where: { restaurantId, deviceId, status: "ACTIVE" }, data: { status: "REVOKED", revokedAt: new Date(now), revokedReason: reason } });
+  await db.posDeviceEnrolment.updateMany({ where: { restaurantId, deviceId, usedAt: null }, data: { usedAt: new Date(now) } });
+  await db.authSession.updateMany({ where: { restaurantId, revokedAt: null, metadata: { path: ["posPin", "deviceId"], equals: deviceId } }, data: { revokedAt: new Date(now), revokedReason: "pin_device_revoked" } });
+}
+
 export async function revokeDeviceCredentials({ restaurantId, deviceId, actorUserId, reason, now = Date.now(), db = prisma, audit = recordAudit }) {
   const why = String(reason || "").trim();
   if (why.length < 10 || why.length > 300) throw fail(400, "DEVICE_REASON_REQUIRED", "Give a reason of 10 to 300 characters.");

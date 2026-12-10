@@ -35,6 +35,7 @@ import {
   posMenuAvailabilityDiagnostics,
   reconcilePosOfflineCashTransaction,
   registerPosDevice,
+  restaurantReactivatePosDevice,
   resolveRestaurantForPos,
   setKioskMode,
   setCashierPin,
@@ -973,6 +974,15 @@ router.post("/:restaurantId/pos/devices", async (req, res, next) => {
       fingerprint: deviceContext(req).fingerprint
     });
     res.status(201).json({ device: publicDevice(device) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post("/:restaurantId/pos/devices/:deviceId/reactivate", enrolmentLimiter, async (req, res, next) => {
+  try {
+    const device = await restaurantReactivatePosDevice({ restaurantId: req.resolvedRestaurantId, user: req.user, deviceId: req.params.deviceId, reason: req.body?.reason });
+    res.json({ device: publicDevice(device) });
   } catch (error) {
     next(error);
   }
