@@ -254,8 +254,14 @@ export async function setCorrectionLimits({ restaurantId, user, cashierLimitCent
     throw httpError("Enter the limit in whole cents.", 400, { code: "CORRECTION_AMOUNT_INVALID" });
   }
   if (policyRoleFor(user.role) !== "OWNER" && keys.some((key) => changes[key] > DEFAULT_POLICY[key])) throw httpError("Only an owner can raise a limit above its default.", 403, { code: "CORRECTION_POLICY_OWNER_REQUIRED" });
-  if (mfaCode) await verifyMfaForUser({ userId: user.id, code: String(mfaCode) });
-  else if (!stepUpFresh(user, now.getTime())) throw httpError("Confirm with your authenticator code.", 403, { code: "CORRECTION_STEP_UP_REQUIRED" });
+  // A wrong code is a 403. A 401 would make the app renew the sign-in and send the same code a second time,
+  // using up two attempts and losing the message.
+  if (mfaCode) {
+    await verifyMfaForUser({ userId: user.id, code: String(mfaCode) }).catch((error) => {
+      if (error.status === 401) error.status = 403;
+      throw error;
+    });
+  } else if (!stepUpFresh(user, now.getTime())) throw httpError("Confirm with your authenticator code.", 403, { code: "CORRECTION_STEP_UP_REQUIRED" });
   return prisma.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`correction-limits:${restaurantId}`}))`;
     const last = await tx.financialCorrectionPolicy.findFirst({ where: { restaurantId }, orderBy: { version: "desc" } });

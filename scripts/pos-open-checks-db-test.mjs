@@ -649,7 +649,8 @@ test("limits: managers view, only owners and administrators change, with step-up
   assert.equal((await put(S.owner, { cashierLimitCents: 25001 })).json.code, "CORRECTION_LIMIT_ORDER_INVALID", "only the cashier limit, above the manager limit");
   assert.equal((await put(S.owner, {})).json.code, "CORRECTION_AMOUNT_INVALID");
   assert.equal((await put(S.owner, { managerLimitCents: -1 })).json.code, "CORRECTION_AMOUNT_INVALID");
-  assert.equal((await put(S.owner, { managerLimitCents: 20000, mfaCode: "000000" })).status, 401);
+  const wrongCode = await put(S.owner, { managerLimitCents: 20000, mfaCode: "000000" });
+  assert.deepEqual([wrongCode.status, wrongCode.json.code], [403, "AUTH_MFA_CODE_INVALID"], "a wrong code must not look like an expired sign-in");
   const saved = await put(S.owner, { managerLimitCents: 20000, cashierLimitCents: 4000 });
   assert.deepEqual([saved.status, saved.json.managerLimitCents, saved.json.cashierWithManagerLimitCents], [200, 20000, 4000], saved.json.error);
   const audits = await prisma.auditLog.findMany({ where: { restaurantId: S.r.restaurant.id, action: { in: ["finance.correction.cashier_limit_changed", "finance.correction.manager_limit_changed"] } } });
