@@ -71,6 +71,11 @@ function createApiError(response, payload = {}) {
   return error;
 }
 
+// The server answered and said no.
+function isRefusal(error) {
+  return [400, 401, 403].includes(Number(error?.status || 0));
+}
+
 async function refreshStoredSession() {
   if (refreshPromise) return refreshPromise;
   const refreshToken = getRefreshToken();
@@ -141,7 +146,11 @@ async function performApiRequest(path, options = {}) {
 
   if (!response.ok) {
     if (response.status === 401 && options.authRetry !== false && !options.skipAuth && !isRefreshRequest(path)) {
-      const refreshed = await refreshStoredSession().catch(() => null);
+      let refreshFailure = null;
+      const refreshed = await refreshStoredSession().catch((error) => { refreshFailure = error; return null; });
+      // The refresh never reached a decision (no connection, timeout, server error), so the sign-in may
+      // still be good: report that failure and keep the session.
+      if (refreshFailure && !isRefusal(refreshFailure)) throw refreshFailure;
       if (refreshed?.accessToken) {
         const retryResponse = await fetchWithTimeout(url, {
           ...requestOptions,

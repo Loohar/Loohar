@@ -100,7 +100,8 @@ import {
 } from "./apps/pos/startupReliability.js";
 import { api, checkApiHealthWithRetry, REALTIME_ORIGIN } from "./lib/api.js";
 import { retryTransientRequest } from "./lib/networkRequest.js";
-import { AUTH_EXPIRED_EVENT, AUTH_SESSION_UPDATED_EVENT, clearSession, getStoredSession, storeSession } from "./shared/auth.js";
+import { AUTH_EXPIRED_EVENT, AUTH_SESSION_UPDATED_EVENT, clearSession, getAccessToken, getStoredSession, storeSession } from "./shared/auth.js";
+import { kitchenSessionEnded } from "./apps/kitchen/kitchenSession.js";
 import { isPrivateNetworkHost } from "./shared/networkHost.js";
 import { demoCustomerSummary, demoCustomers, demoDrivers, demoGallery, demoGrowth, demoOrders, demoRestaurant, demoRestaurants, demoSocialLinks, demoWebsiteBundle, demoWebsiteSettings, demoDomain } from "./data/demo.js";
 import { RESERVED_PLATFORM_SLUGS, validatePublicSlug } from "../../shared/reservedSlugs.js";
@@ -14647,7 +14648,10 @@ function KitchenApp({ apiOnline, token, user, initialSlug = "" }) {
       })) || []
     }));
   const [restaurant, setRestaurant] = useState(demoRestaurant);
-  const [orders, setOrders] = useState(demoKitchenOrders);
+  // A signed-in screen never starts on sample orders.
+  const [orders, setOrders] = useState(() => (token ? [] : demoKitchenOrders));
+  const [signedOut, setSignedOut] = useState(false);
+  const sessionOverRef = useRef(false);
   const [locations, setLocations] = useState([]);
   const [selectedLocationId, setSelectedLocationId] = useState("");
   const [realtimeState, setRealtimeState] = useState("offline");
@@ -14729,12 +14733,35 @@ function KitchenApp({ apiOnline, token, user, initialSlug = "" }) {
     }
   }
 
+  // The sign-in behind this screen is gone: take the orders off it and ask for a sign-in again.
+  function endKitchenSession() {
+    sessionOverRef.current = true;
+    setSignedOut(true);
+    setOrders([]);
+    setLocations([]);
+    setCancelledAlerts([]);
+    setNewOrderAlert("");
+    setError("");
+    setRealtimePrerequisitesReady(false);
+    orderVersionsRef.current.clear();
+    itemCountsRef.current.clear();
+    reconciliationCursorRef.current = "";
+    // Leave alone any newer sign-in another tab has stored since.
+    const stored = getAccessToken();
+    if (!stored || stored === token) clearSession("kitchen_session_ended");
+  }
+
   async function loadKitchen({ reconcile = false, silent = false } = {}) {
     if (!apiOnline) {
       if (!reconcile) setRealtimePrerequisitesReady(false);
+      setRealtimeState("offline");
+      if (token) {
+        // A dropped connection must not wipe the kitchen screen: keep the last orders received.
+        setError("Connection lost. Showing the last orders received; they update when the connection returns.");
+        return false;
+      }
       setRestaurant(demoRestaurant);
       setOrders(demoKitchenOrders);
-      setRealtimeState("offline");
       return false;
     }
     if (!token) {
@@ -14755,6 +14782,8 @@ function KitchenApp({ apiOnline, token, user, initialSlug = "" }) {
       const query = params.toString();
       const basePath = routeSlug ? `/api/kitchen/${routeSlug}/orders` : "/api/kitchen/orders";
       const payload = await api(`${basePath}${query ? `?${query}` : ""}`, { token, skipDedupe: true });
+      // A reply that was already on its way must not put orders back after the sign-in ended.
+      if (sessionOverRef.current) return false;
       setRestaurant(payload.restaurant || demoRestaurant);
       setLocations(payload.locations || []);
       if (!selectedLocationId && payload.selectedLocation?.id) setSelectedLocationId(payload.selectedLocation.id);
@@ -14769,6 +14798,10 @@ function KitchenApp({ apiOnline, token, user, initialSlug = "" }) {
       if (!reconcile) setRealtimePrerequisitesReady(true);
       return true;
     } catch (loadError) {
+      if (kitchenSessionEnded(loadError)) {
+        endKitchenSession();
+        return false;
+      }
       if (!reconcile) setRealtimePrerequisitesReady(false);
       setError(loadError.message);
       return false;
@@ -14779,11 +14812,23 @@ function KitchenApp({ apiOnline, token, user, initialSlug = "" }) {
   }
 
   useEffect(() => {
+    sessionOverRef.current = false;
+    setSignedOut(false);
     reconciliationCursorRef.current = "";
     seenEventIdsRef.current.clear();
     orderVersionsRef.current.clear();
     loadKitchen();
   }, [apiOnline, token, routeSlug, selectedLocationId]);
+
+  // Signing out in another tab clears the shared sign-in without telling this one.
+  useEffect(() => {
+    if (!token) return undefined;
+    function noticeSignOut(event) {
+      if ((event.key === "accessToken" || event.key === null) && !getAccessToken()) endKitchenSession();
+    }
+    window.addEventListener("storage", noticeSignOut);
+    return () => window.removeEventListener("storage", noticeSignOut);
+  }, [token]);
 
   useEffect(() => {
     if (!apiOnline || !token || !restaurant?.id || !realtimePrerequisitesReady || !reconciliationCursorRef.current) return undefined;
@@ -14824,6 +14869,8 @@ function KitchenApp({ apiOnline, token, user, initialSlug = "" }) {
         sessionEnded = true;
         setRealtimeState("error");
         setError("Your session expired or was revoked. Sign in again to resume Kitchen realtime updates.");
+        // Find out now: a refreshable sign-in carries on, a dead one clears the screen.
+        loadKitchen({ reconcile: true, silent: true });
       });
       socket.on("disconnect", () => {
         if (!sessionEnded) setRealtimeState("reconnecting");
@@ -14852,6 +14899,7 @@ function KitchenApp({ apiOnline, token, user, initialSlug = "" }) {
   }, []);
 
   async function updateKitchenOrder(order, status) {
+    if (!apiOnline && token) return setError("No connection. The order was not updated.");
     if (!apiOnline) {
       return setOrders((current) => current.map((item) => item.id === order.id ? { ...item, kdsStatus: status, status: status === "COMPLETED" ? "DELIVERED" : status } : item));
     }
@@ -14864,6 +14912,7 @@ function KitchenApp({ apiOnline, token, user, initialSlug = "" }) {
       setOrders((current) => current.map((item) => item.id === order.id ? payload.order : item));
       orderVersionsRef.current.set(payload.order.id, new Date(payload.order.updatedAt || Date.now()).getTime());
     } catch (statusError) {
+      if (kitchenSessionEnded(statusError)) return endKitchenSession();
       setError(statusError.message);
     }
   }
@@ -14882,6 +14931,10 @@ function KitchenApp({ apiOnline, token, user, initialSlug = "" }) {
   function kitchenElapsed(order) {
     if (!order.createdAt) return elapsedLabel(order.elapsedSeconds || 0);
     return elapsedLabel(Math.max(0, Math.floor((clock - new Date(order.createdAt).getTime()) / 1000)));
+  }
+
+  if (signedOut) {
+    return <AccessDenied title="Please sign in to continue." loginHref={loginHrefWithReturnTo("/restaurant/login")} detail="This kitchen screen was signed out, so the orders have been cleared. Sign in again to continue." />;
   }
 
   return (
