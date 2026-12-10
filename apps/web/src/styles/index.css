@@ -4631,6 +4631,20 @@ textarea {
     @apply justify-center;
   }
 
+  /* Hold, Send to Kitchen and Pay share one row. */
+  .pos-entry-cart-footer-actions:has(> :nth-child(3)) {
+    grid-template-columns: auto minmax(0, 1.35fr) minmax(0, 1fr);
+  }
+
+  .pos-entry-cart-footer-actions:has(> :nth-child(3)) button {
+    @apply gap-1.5 px-2 leading-tight;
+  }
+
+  /* Adding to an open check has a single button. */
+  .pos-entry-cart-footer-actions > button:only-child {
+    grid-column: 1 / -1;
+  }
+
   .pos-entry-mobile-summary {
     @apply fixed bottom-3 left-3 right-3 z-40 min-h-14 items-center justify-between rounded-md bg-ink px-4 py-3 text-sm font-bold text-white shadow-xl;
   }
