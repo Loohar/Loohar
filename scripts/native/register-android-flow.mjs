@@ -1,7 +1,7 @@
 // Operational run of the native Android register against a local API and a disposable copy of the demo
 // restaurant: sale, manager-authorized refund, shift close and records. Day close and the kitchen feed have
 // no register screen, so they are checked through the server and reported as such.
-//   DATABASE_URL=... EVIDENCE_DIR=... node scripts/native/register-android-flow.mjs   (app already running)
+//   DATABASE_URL=... EVIDENCE_DIR=... node scripts/native/register-android-flow.mjs   (app freshly installed)
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -43,6 +43,7 @@ const registered = await registerPosDevice({ restaurantId: r.id, user: owner, fi
 const device = registered.device || registered;
 const { code } = await createEnrolmentCode({ restaurantId: r.id, deviceId: device.id, actorUserId: owner.id });
 
+execFileSync(adb, ["shell", "am", "start", "-W", "-n", "com.loohar.pos/.MainActivity"], { stdio: "ignore" });
 const [phone] = await req("playwright")._android.devices();
 const page = await (await phone.webView({ pkg: "com.loohar.pos" })).page();
 const id = (name) => page.getByTestId(name);
@@ -98,7 +99,8 @@ try {
   const email = `kitchen-${Date.now()}@demo.example.test`;
   const kitchen = await prisma.user.create({ data: { email, name: "E2E Kitchen", role: "KITCHEN_STAFF", restaurantId: r.id, passwordHash: await bcrypt.hash(password, 10), passwordChangedAt: new Date() } });
   await prisma.restaurantStaff.create({ data: { restaurantId: r.id, userId: kitchen.id, role: "KITCHEN_STAFF", active: true } });
-  const apiUrl = "http://127.0.0.1:5601/api";
+  const apiUrl = `${process.env.LOOHAR_LOCAL_API_ORIGIN || "http://127.0.0.1:5731"}/api`;
+  assert.ok(["127.0.0.1", "localhost"].includes(new URL(apiUrl).hostname), "Local API only.");
   const login = await (await fetch(`${apiUrl}/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password }) })).json();
   const feed = await fetch(`${apiUrl}/kitchen/orders`, { headers: { authorization: `Bearer ${login.token || login.accessToken}` } });
   assert.ok(feed.ok && JSON.stringify(await feed.json()).includes(order.orderNumber), `kitchen feed lists the order (${feed.status})`);
