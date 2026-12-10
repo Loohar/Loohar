@@ -128,7 +128,10 @@ for (const app of apps) {
     // Without this, a non-interactive xcodebuild waits silently on a Keychain prompt.
     "-packageAuthorizationProvider", "netrc",
     "-skipPackagePluginValidation", "-skipMacroValidation",
-    "CODE_SIGNING_ALLOWED=NO", "build"
+    // Ad-hoc signature ("Sign to Run Locally"): no certificate or team, simulator only. An app built
+    // with signing switched off cannot use the Keychain, so it forgets the register's activation as
+    // soon as it restarts.
+    "CODE_SIGN_IDENTITY=-", "build"
   ], { cwd: join(root, "apps/mobile", app, "ios/App") });
 
   const appBundle = join(derivedData, "Build/Products/Debug-iphonesimulator/App.app");
