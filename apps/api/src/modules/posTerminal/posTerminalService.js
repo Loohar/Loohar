@@ -20,7 +20,6 @@ const SIMULATED_REGISTRATION_CODES = new Set(["simulated-wpe", "simulated-bbpos-
 const PAYABLE_BLOCKING_STATUSES = new Set(["AUTHORIZED", "PAID", "PARTIALLY_REFUNDED", "REFUNDED", "PROCESSING"]);
 // A stored PaymentIntent may only be handed to a reader again while it is still waiting for a card.
 const REUSABLE_INTENT_STATUSES = new Set(["requires_payment_method", "requires_confirmation"]);
-const CANCELLABLE_INTENT_STATUSES = new Set(["requires_payment_method", "requires_confirmation", "requires_capture", "requires_action", "processing"]);
 // Stripe rejects card charges below this; fail with a readable message instead of a raw Stripe error.
 const MINIMUM_CHARGE_CENTS = 50;
 
@@ -207,9 +206,10 @@ async function claimTerminalOrderPayment({ order, device }) {
       throw httpError("This order already has a completed payment.", 409, { code: "POS_CARD_ALREADY_PAID" });
     }
     if (existing) {
+      const released = existing.quoteJson?.releasedIntentId;
       return tx.restaurantOrderPayment.update({
         where: { id: existing.id },
-        data: { provider: "STRIPE_CONNECT", status: "REQUIRES_PAYMENT_METHOD", ...amounts }
+        data: { provider: "STRIPE_CONNECT", status: "REQUIRES_PAYMENT_METHOD", ...amounts, quoteJson: { ...amounts.quoteJson, ...(released ? { releasedIntentId: released } : {}) } }
       });
     }
     return tx.restaurantOrderPayment.create({
@@ -218,22 +218,28 @@ async function claimTerminalOrderPayment({ order, device }) {
   });
 }
 
+// Remembering the last cancelled PaymentIntent gives the next one a new idempotency key. With the old key
+// the provider would replay its first answer and hand back the cancelled payment.
+const releasedQuote = (quoteJson, intentId) => ({ ...(quoteJson || {}), releasedIntentId: intentId });
+
+const unresolvedAttempt = (message) => httpError(message, 409, { code: "POS_TERMINAL_PAYMENT_UNRESOLVED" });
+
 // A stored PaymentIntent is only reusable while it is still waiting for a card AND still matches the
-// order total. Anything else (a changed total, a cancelled or captured intent) is resolved before a
-// reader is ever asked to charge again.
+// order total. It is forgotten only when the provider confirms it is cancelled. Anything the provider
+// cannot confirm (unreachable, not found, processing, a failed cancellation) keeps it on record and
+// blocks another charge, because the card could still be charged.
 async function usablePaymentIntentId({ payment, merchant, restaurantId }) {
   if (!payment.providerPaymentIntentId) return null;
-  const intent = await stripeRequest({
-    secretKey: connectSecretKey(),
-    path: `/payment_intents/${payment.providerPaymentIntentId}`,
-    method: "GET",
-    stripeAccount: merchant.stripeAccountId
-  }).catch(() => null);
-  const reusable = intent
-    && REUSABLE_INTENT_STATUSES.has(intent.status)
-    && Number(intent.amount) === payment.totalCents;
-  if (reusable) return intent.id;
-  if (intent?.status === "succeeded" || intent?.status === "requires_capture") {
+  const path = `/payment_intents/${payment.providerPaymentIntentId}`;
+  let intent;
+  try {
+    intent = await stripeRequest({ secretKey: connectSecretKey(), path, method: "GET", stripeAccount: merchant.stripeAccountId });
+  } catch {
+    // The provider's own error is not passed on: its 401 or 403 would read as the employee's.
+    throw unresolvedAttempt("The card company could not confirm what happened to the last card attempt on this order. Try again shortly.");
+  }
+  if (REUSABLE_INTENT_STATUSES.has(intent.status) && Number(intent.amount) === payment.totalCents) return intent.id;
+  if (intent.status === "succeeded" || intent.status === "requires_capture") {
     // Money has already been taken for a different amount; a human has to reconcile this order.
     await recordAudit({
       restaurantId,
@@ -244,15 +250,25 @@ async function usablePaymentIntentId({ payment, merchant, restaurantId }) {
     });
     throw httpError("A card payment for a different amount was already taken for this order. Refund or reconcile it before charging again.", 409, { code: "POS_TERMINAL_PAYMENT_NEEDS_REVIEW" });
   }
-  if (intent && CANCELLABLE_INTENT_STATUSES.has(intent.status)) {
-    await stripeRequest({
+  if (intent.status === "processing") {
+    throw unresolvedAttempt("The last card payment on this order is still processing. Wait for it to finish before charging again.");
+  }
+  if (intent.status !== "canceled") {
+    const cancelled = await stripeRequest({
       secretKey: connectSecretKey(),
-      path: `/payment_intents/${intent.id}/cancel`,
+      path: `${path}/cancel`,
       stripeAccount: merchant.stripeAccountId,
       body: stripeForm({})
     }).catch(() => null);
+    if (cancelled?.status !== "canceled") {
+      throw unresolvedAttempt("The last card attempt on this order could not be cancelled. Cancel it on the card reader, then try again.");
+    }
   }
-  await prisma.restaurantOrderPayment.update({ where: { id: payment.id }, data: { providerPaymentIntentId: null } });
+  payment.quoteJson = releasedQuote(payment.quoteJson, intent.id);
+  await prisma.restaurantOrderPayment.updateMany({
+    where: { id: payment.id, providerPaymentIntentId: intent.id },
+    data: { providerPaymentIntentId: null, providerClientSecret: null, quoteJson: payment.quoteJson }
+  });
   return null;
 }
 
@@ -277,8 +293,9 @@ export async function collectTerminalPayment({ restaurantId, user, orderId, read
       path: "/payment_intents",
       stripeAccount: merchant.stripeAccountId,
       // Bound to the payment row and the amount, so a retry never creates a second PaymentIntent and
-      // a changed total never collides with the previous attempt's key.
-      idempotencyKey: `terminal_pi_${payment.id}_${payment.totalCents}`,
+      // a changed total never collides with the previous attempt's key. After an attempt is cancelled
+      // the key also names it, so the next charge is a new PaymentIntent.
+      idempotencyKey: [`terminal_pi_${payment.id}_${payment.totalCents}`, payment.quoteJson?.releasedIntentId].filter(Boolean).join("_after_"),
       body: stripeForm({
         amount: payment.totalCents,
         currency: payment.currency || "usd",
@@ -392,7 +409,7 @@ export async function cancelTerminalPayment({ restaurantId, user, readerId, orde
   if (orderId) {
     const order = await prisma.order.findFirst({
       where: { id: orderId, restaurantId, ...(device.locationId ? { locationId: device.locationId } : {}) },
-      select: { id: true, restaurantOrderPayment: { select: { id: true, status: true, provider: true, providerPaymentIntentId: true } } }
+      select: { id: true, restaurantOrderPayment: { select: { id: true, status: true, provider: true, providerPaymentIntentId: true, quoteJson: true } } }
     });
     const payment = order?.restaurantOrderPayment;
     if (payment && payment.provider === "STRIPE_CONNECT" && !PAYABLE_BLOCKING_STATUSES.has(payment.status)) {
@@ -411,7 +428,10 @@ export async function cancelTerminalPayment({ restaurantId, user, readerId, orde
       if (confirmed) {
         const released = await prisma.restaurantOrderPayment.updateMany({
           where: { id: payment.id, providerPaymentIntentId: payment.providerPaymentIntentId, status: { notIn: ["PAID", "AUTHORIZED", "PARTIALLY_REFUNDED", "REFUNDED", "PROCESSING"] } },
-          data: { status: "CANCELED", providerPaymentIntentId: null, providerClientSecret: null }
+          data: {
+            status: "CANCELED", providerPaymentIntentId: null, providerClientSecret: null,
+            ...(payment.providerPaymentIntentId ? { quoteJson: releasedQuote(payment.quoteJson, payment.providerPaymentIntentId) } : {})
+          }
         });
         if (released.count) releasedOrderId = order.id;
       }

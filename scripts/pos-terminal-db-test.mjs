@@ -399,3 +399,97 @@ test("terminal routes require an unlocked POS session and Loohar never accepts c
     assert.equal(service.includes(field), false, `the Terminal service never handles ${field}`);
   }
 });
+
+// ---- Uncertain card attempts: nothing is forgotten until the provider confirms it is over ----
+const stripeReply = (payload, status = 200) => new Response(JSON.stringify(payload), { status, headers: { "Content-Type": "application/json" } });
+// Runs `action` with some provider calls answered differently; anything not overridden behaves as usual.
+async function withProvider(override, action) {
+  const usual = globalThis.fetch;
+  globalThis.fetch = async (url, options = {}) => (await override(String(url), options)) ?? usual(url, options);
+  try {
+    return await action();
+  } finally {
+    globalThis.fetch = usual;
+  }
+}
+async function attemptOnReader() {
+  const seed = ctx.a;
+  ctx.uncertainReader ||= (await terminal.registerTerminalReader({ restaurantId: seed.restaurant.id, user: seed.owner, body: { registrationCode: "simulated-wpe", label: "Counter" } })).reader;
+  const order = await posOrder(seed);
+  const collect = () => terminal.collectTerminalPayment({ restaurantId: seed.restaurant.id, user: seed.owner, orderId: order.id, readerId: ctx.uncertainReader.id, ...deviceRef(seed) });
+  const cancel = () => terminal.cancelTerminalPayment({ restaurantId: seed.restaurant.id, user: seed.owner, orderId: order.id, readerId: ctx.uncertainReader.id, ...deviceRef(seed) });
+  const row = () => prisma.restaurantOrderPayment.findUnique({ where: { orderId: order.id } });
+  const retotal = (totalCents) => prisma.order.update({ where: { id: order.id }, data: { totalCents } });
+  const first = await collect();
+  return { order, collect, cancel, row, retotal, intentId: first.paymentIntentId };
+}
+async function assertBlocked(attempt, override, label) {
+  const creations = intentCreations().length;
+  const reader = callsTo("/process_payment_intent").length;
+  const result = await withProvider(override, () => outcome(attempt.collect()));
+  assert.deepEqual([result.ok, result.status, result.code], [false, 409, "POS_TERMINAL_PAYMENT_UNRESOLVED"], `${label}: ${result.message}`);
+  assert.equal((await attempt.row()).providerPaymentIntentId, attempt.intentId, `${label}: the attempt is still on record`);
+  assert.equal(intentCreations().length, creations, `${label}: no second charge is started`);
+  assert.equal(callsTo("/process_payment_intent").length, reader, `${label}: nothing is sent to the reader`);
+}
+
+test("a card attempt the provider cannot describe stays on record and blocks another charge", async () => {
+  const attempt = await attemptOnReader();
+  const lookup = (url, options) => options.method === "GET" && url.endsWith(`/payment_intents/${attempt.intentId}`);
+  await assertBlocked(attempt, (url, options) => (lookup(url, options) ? stripeReply({ error: { message: "Server error" } }, 500) : null), "provider error");
+  await assertBlocked(attempt, (url, options) => { if (lookup(url, options)) throw new TypeError("fetch failed"); return null; }, "no connection");
+  await assertBlocked(attempt, (url, options) => (lookup(url, options) ? stripeReply({ error: { message: "No such payment_intent" } }, 404) : null), "not found");
+});
+
+test("a card attempt that is still processing stays on record", async () => {
+  const attempt = await attemptOnReader();
+  let cancels = 0;
+  await assertBlocked(attempt, (url, options) => {
+    if (url.endsWith(`${attempt.intentId}/cancel`)) cancels += 1;
+    return options.method === "GET" && url.endsWith(`/payment_intents/${attempt.intentId}`) ? stripeReply({ id: attempt.intentId, status: "processing", amount: 2185 }) : null;
+  }, "processing");
+  assert.equal(cancels, 0);
+});
+
+test("a card attempt whose cancellation fails or is not confirmed stays on record", async () => {
+  const attempt = await attemptOnReader();
+  await attempt.retotal(2500);
+  const cancelCall = (url) => url.endsWith(`${attempt.intentId}/cancel`);
+  await assertBlocked(attempt, (url) => (cancelCall(url) ? stripeReply({ error: { message: "Server error" } }, 500) : null), "cancel failed");
+  await assertBlocked(attempt, (url) => (cancelCall(url) ? stripeReply({ id: attempt.intentId, status: "processing" }) : null), "cancel not confirmed");
+  // Once the provider confirms the cancellation, the new total is charged.
+  const next = await attempt.collect();
+  assert.notEqual(next.paymentIntentId, attempt.intentId);
+  assert.equal((await attempt.row()).providerPaymentIntentId, next.paymentIntentId);
+});
+
+test("charging again after a cancelled attempt starts a new payment, not the cancelled one replayed", async () => {
+  // The provider answers a repeated creation key with the original reply, even after that payment was cancelled.
+  const replies = new Map();
+  const usual = globalThis.fetch;
+  await withProvider(async (url, options) => {
+    if (!url.endsWith("/payment_intents") || options.method !== "POST") return null;
+    const key = options.headers["Idempotency-Key"];
+    if (!replies.has(key)) replies.set(key, await (await usual(url, options)).text());
+    return new Response(replies.get(key), { status: 200, headers: { "Content-Type": "application/json" } });
+  }, async () => {
+    const attempt = await attemptOnReader();
+    const seen = [attempt.intentId];
+    // Cancelled at the register, twice over.
+    for (let round = 0; round < 2; round += 1) {
+      await attempt.cancel();
+      assert.equal((await attempt.row()).status, "CANCELED");
+      const next = await attempt.collect();
+      assert.ok(!seen.includes(next.paymentIntentId), `round ${round}: a cancelled payment came back`);
+      seen.push(next.paymentIntentId);
+    }
+    // Replaced because the total changed, then changed back.
+    await attempt.retotal(2500);
+    seen.push((await attempt.collect()).paymentIntentId);
+    await attempt.retotal(2185);
+    const back = await attempt.collect();
+    assert.ok(!seen.includes(back.paymentIntentId), "the earlier payment for this amount is cancelled and must not return");
+    // A retry of a live attempt is still the same payment.
+    assert.equal((await attempt.collect()).paymentIntentId, back.paymentIntentId);
+  });
+});
