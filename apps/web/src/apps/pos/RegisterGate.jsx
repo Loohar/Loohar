@@ -20,6 +20,7 @@ export default function RegisterGate({ children }) {
   const [session, setSession] = useState(null);
   const [online, setOnline] = useState(() => navigator.onLine);
   const lastTouch = useRef(0);
+  const keypadTouchedAt = useRef(-Infinity);
 
   const loadStaff = useCallback(async () => {
     try {
@@ -41,6 +42,8 @@ export default function RegisterGate({ children }) {
     await client.lock();
     setMessage(reason);
   }, []);
+
+  const press = (key) => setPin((value) => key === "Clear" ? "" : key === "Delete" ? value.slice(0, -1) : (value + key).slice(0, 8));
 
   // A restarted app never resumes the previous employee.
   useEffect(() => {
@@ -145,7 +148,12 @@ export default function RegisterGate({ children }) {
           <p className="text-center text-3xl tracking-widest" aria-label={`${pin.length} digits entered`}>{"•".repeat(pin.length) || " "}</p>
           <div className="grid grid-cols-3 gap-2">
             {KEYS.map((key) => (
-              <button key={key} className="button-muted min-h-14 justify-center text-xl" type="button" onClick={() => setPin((value) => key === "Clear" ? "" : key === "Delete" ? value.slice(0, -1) : (value + key).slice(0, 8))}>{key}</button>
+              <button key={key} className="button-muted min-h-14 justify-center text-xl" type="button"
+                // iOS can send the click for a touch late, or not at all for the second of two quick taps on
+                // one key, so a touch counts when the finger lifts and clicks that follow it are ignored. A
+                // click with no recent touch (mouse, keyboard, screen reader) counts as usual.
+                onPointerUp={(event) => { if (event.pointerType !== "mouse") { keypadTouchedAt.current = event.timeStamp; press(key); } }}
+                onClick={(event) => { if (event.timeStamp - keypadTouchedAt.current > 1000) press(key); }}>{key}</button>
             ))}
           </div>
           <button className="button-primary" type="submit" disabled={busy || pin.length < 6}>Sign in</button>
