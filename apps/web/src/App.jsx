@@ -14665,6 +14665,11 @@ function KitchenApp({ apiOnline, token, user, initialSlug = "" }) {
   const [clock, setClock] = useState(() => Date.now());
   const activeOrders = orders.filter((order) => !["COMPLETED", "CANCELLED"].includes(order.kdsStatus || kdsStatusFor(order.status)));
   const completedOrders = orders.filter((order) => ["COMPLETED", "CANCELLED"].includes(order.kdsStatus || kdsStatusFor(order.status)));
+  // Orders only move forward, so earlier steps cannot be tapped.
+  function kitchenStepIndex(status) {
+    return ["NEW", "ACCEPTED", "PREPARING", "READY", "COMPLETED"].indexOf(status);
+  }
+
   function kitchenActionsFor(order) {
     return [
       ["ACCEPTED", "Accept Order"],
@@ -14926,7 +14931,7 @@ function KitchenApp({ apiOnline, token, user, initialSlug = "" }) {
               {order.notes ? <p className="mt-4 rounded-md bg-amber-50 p-3 text-sm font-semibold text-amber-900">{order.notes}</p> : null}
               <div className="mt-5 grid gap-2 sm:grid-cols-2">
                 {kitchenActionsFor(order).map(([status, label], index) => (
-                  <button className={`kds-action ${kdsStatus === status ? "active" : ""}`} key={`${status}-${index}`} onClick={() => updateKitchenOrder(order, status)}>
+                  <button className={`kds-action ${kdsStatus === status ? "active" : ""}`} key={`${status}-${index}`} disabled={kitchenStepIndex(status) < kitchenStepIndex(kdsStatus)} onClick={() => updateKitchenOrder(order, status)}>
                     {label}
                   </button>
                 ))}

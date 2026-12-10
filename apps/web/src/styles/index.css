@@ -1448,6 +1448,14 @@ textarea {
     @apply border-mint bg-mint text-white;
   }
 
+  .kds-action:disabled:not(.active) {
+    @apply cursor-not-allowed border-line text-slate-300;
+  }
+
+  .kds-action.active:disabled {
+    @apply cursor-default;
+  }
+
   .empty-state {
     @apply rounded-md border border-dashed border-line bg-slate-50 p-4 text-center;
   }

@@ -369,6 +369,36 @@ test("pay after preparation and pay before preparation; a paid order takes no mo
   assert.equal((await kitchenSet(early.order.id, "PREPARING")).status, 200, "the kitchen still makes it");
 });
 
+test("the kitchen screen moves an order forward only; a repeated tap is harmless", async () => {
+  const made = ok(await S.till.send([["ten"]]));
+  const history = () => prisma.orderStatusHistory.count({ where: { orderId: made.order.id } });
+  const status = async () => (await orderRow(made.order.id)).status;
+  assert.equal((await kitchenSet(made.order.id, "READY")).status, 200);
+  for (const back of ["PREPARING", "ACCEPTED", "NEW", "PENDING"]) {
+    const refused = await kitchenSet(made.order.id, back);
+    assert.deepEqual([refused.status, refused.json.code], [409, "ORDER_STATUS_TRANSITION_INVALID"], `READY to ${back}`);
+    assert.equal(await status(), "READY");
+  }
+  const rows = await history();
+  const repeat = await kitchenSet(made.order.id, "READY");
+  assert.deepEqual([repeat.status, repeat.json.order.status, await history()], [200, "READY", rows], "a repeat changes nothing");
+
+  // New items on a ready check go back to the kitchen as new work, then move forward again.
+  ok(await S.till.add(made.order.id, [["fifty"]], {}));
+  assert.equal(await status(), "PENDING");
+  const reopened = (await kitchen()).find((order) => order.id === made.order.id);
+  assert.deepEqual([reopened.kdsStatus, reopened.items.length], ["NEW", 2]);
+  assert.equal((await kitchenSet(made.order.id, "PREPARING")).status, 200);
+  assert.equal((await kitchenSet(made.order.id, "NEW")).status, 409);
+  assert.equal((await kitchenSet(made.order.id, "READY")).status, 200);
+  assert.equal((await kitchenSet(made.order.id, "COMPLETED")).status, 200);
+  const served = await history();
+  assert.deepEqual([(await kitchenSet(made.order.id, "COMPLETED")).status, await history()], [200, served], "completing twice changes nothing");
+  const closed = await kitchenSet(made.order.id, "READY");
+  assert.deepEqual([closed.status, closed.json.code], [409, "ORDER_STATUS_FINAL"]);
+  assert.equal(await status(), "DELIVERED");
+});
+
 test("card payment after preparation settles without moving the kitchen status", async () => {
   const made = ok(await S.till.send([["ten"]]));
   assert.equal((await kitchenSet(made.order.id, "READY")).status, 200);

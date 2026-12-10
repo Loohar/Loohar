@@ -4,6 +4,7 @@ import { FEATURE } from "../config/entitlements.js";
 import { requireAuth, requireRole } from "../middleware/auth.js";
 import { featureGuard } from "../middleware/entitlements.js";
 import { notifyOrderStatusUpdate } from "../services/notificationService.js";
+import { assertOrderTransition } from "../services/orderLifecycleService.js";
 import { allowedLocationIdsForUser } from "../services/staffLocationAccess.js";
 import { emitKitchenUpdate, emitOrderUpdate, kitchenEligibleOrderItems, serializeKitchenOrder } from "../services/realtimeService.js";
 
@@ -179,8 +180,17 @@ async function updateKitchenOrderStatus(req, res, next) {
     if (!existing || !kitchenEligibleOrderItems(existing.items).length) {
       return res.status(404).json({ error: "Kitchen order not found" });
     }
-    if (["CANCELLED", "REJECTED", "DELIVERED"].includes(existing.status)) {
-      return res.status(409).json({ error: "This order is closed.", code: "ORDER_STATUS_FINAL" });
+    // A second tap, or a second screen, asking for the status the order already has changes nothing.
+    if (existing.status === status) {
+      const current = await prisma.order.findUnique({ where: { id: existing.id }, include: includeKitchenOrder() });
+      return res.json({ order: kdsOrder(current) });
+    }
+    // The same forward-only rules as the restaurant order screen. New items on a finished check reopen it
+    // where they are added (posOpenCheckService), never from here.
+    try {
+      assertOrderTransition(existing.status, status);
+    } catch (error) {
+      return res.status(error.status).json({ error: error.message, code: error.code });
     }
 
     // Conditional on the status just read: a void or new items that landed meanwhile are never overwritten.
