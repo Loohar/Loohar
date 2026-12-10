@@ -1,6 +1,9 @@
 // Builds installable Android artifacts for the Loohar apps.
 //
-//   node scripts/build-android-apps.mjs --app pos|driver|restaurant|all --env staging|production [--release]
+//   node scripts/build-android-apps.mjs --app pos|driver|restaurant|all --env staging|production|local [--release]
+//
+// "local" is a debug-only build against an API on this machine. Android refuses plain http, so for
+// that build alone a debug-only network rule for loopback is written, and removed again afterwards.
 //
 // Debug builds produce an APK for an emulator or a device with USB debugging.
 //
@@ -19,7 +22,7 @@
 // by a person. The script checks for it first and prints the exact command rather than failing deep
 // inside Gradle.
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { checkProject, scanTarget } from "./android-release-guard.mjs";
 
@@ -128,6 +131,35 @@ function run(command, args, options) {
   if (result.status !== 0) process.exit(result.status || 1);
 }
 
+if (environment === "local" && (release || bundle)) {
+  console.error("A local build is for testing only and cannot be a release build.");
+  process.exit(1);
+}
+
+// Cleartext to loopback, in the debug source set only. The committed configuration stays https-only.
+const LOOPBACK_RULE = `<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain>127.0.0.1</domain>
+        <domain>localhost</domain>
+    </domain-config>
+</network-security-config>
+`;
+function allowLoopback(appDir) {
+  const debugSources = join(appDir, "android/app/src/debug");
+  if (existsSync(debugSources)) {
+    console.error(`${debugSources} already exists; remove it before a local build.`);
+    process.exit(1);
+  }
+  mkdirSync(join(debugSources, "res/xml"), { recursive: true });
+  writeFileSync(join(debugSources, "res/xml/network_security_config.xml"), LOOPBACK_RULE);
+  const remove = () => rmSync(debugSources, { recursive: true, force: true });
+  // "exit" also covers a failed build, which leaves through process.exit.
+  process.once("exit", remove);
+  return remove;
+}
+
 for (const app of apps) {
   const appDir = join(root, "apps/mobile", app);
   console.log(`\n== Loohar ${app} (Android, ${environment}) version ${version.name} (${version.code}) ==`);
@@ -149,6 +181,7 @@ for (const app of apps) {
   }
 
   const task = bundle ? "bundleRelease" : (release ? "assembleRelease" : "assembleDebug");
+  const removeLoopbackRule = environment === "local" ? allowLoopback(appDir) : null;
   run("./gradlew", [task, "--no-daemon"], {
     cwd: join(appDir, "android"),
     env: {
@@ -160,6 +193,7 @@ for (const app of apps) {
       LOOHAR_VERSION_NAME: version.name
     }
   });
+  removeLoopbackRule?.();
 
   const outputs = bundle
     ? join(appDir, "android/app/build/outputs/bundle/release")

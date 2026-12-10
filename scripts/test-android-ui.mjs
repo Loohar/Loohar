@@ -1,6 +1,10 @@
 // Drives the installed Loohar apps through their real interface on an Android emulator.
 //
-//   node scripts/test-android-ui.mjs --app pos|driver|restaurant|all [--env staging|production]
+//   node scripts/test-android-ui.mjs --app pos|driver|restaurant|all [--env local|staging|production]
+//
+// The default is "local": an API on this machine (LOOHAR_LOCAL_API_ORIGIN, default
+// http://127.0.0.1:5731, started with ALLOW_NATIVE_APP_ORIGINS=true), reached from the emulator
+// through "adb reverse". A hosted environment is only used when it is named.
 //
 // The Android counterpart of scripts/test-native-ui.mjs. Installing an APK proves only that it
 // parses; this installs it on a running emulator, launches it, and asserts against the live DOM
@@ -25,7 +29,7 @@ function argument(name, fallback) {
   const index = process.argv.indexOf(`--${name}`);
   return index >= 0 ? process.argv[index + 1] : fallback;
 }
-const environment = argument("env", "staging");
+const environment = argument("env", "local");
 const selected = argument("app", "all");
 const apps = selected === "all" ? Object.keys(APPS) : [selected];
 if (!apps.every((app) => APPS[app])) {
@@ -155,7 +159,20 @@ function check(app, name, passed, detail) {
   console.log(`  ${passed ? "PASS" : "FAIL"}  ${name}${passed || !detail ? "" : ` — ${detail}`}`);
 }
 
+const localOrigin = process.env.LOOHAR_LOCAL_API_ORIGIN || "http://127.0.0.1:5731";
+if (environment === "local") {
+  const healthy = await fetch(`${localOrigin}/health`, { signal: AbortSignal.timeout(5000) }).then((response) => response.ok, () => false);
+  if (!healthy) {
+    console.error(`No API is answering at ${localOrigin}/health. Start a local API (with ALLOW_NATIVE_APP_ORIGINS=true) first.`);
+    process.exit(2);
+  }
+}
+
 await ensureEmulator();
+if (environment === "local") {
+  const port = new URL(localOrigin).port;
+  run(adb, ["reverse", `tcp:${port}`, `tcp:${port}`], { stdio: "ignore" });
+}
 console.log(`Emulator: ${capture(adb, ["shell", "getprop", "ro.product.model"])} / Android ${capture(adb, ["shell", "getprop", "ro.build.version.release"])} (${capture(adb, ["shell", "getprop", "ro.product.cpu.abi"])})`);
 
 for (const app of apps) {
@@ -184,6 +201,17 @@ for (const app of apps) {
   }
 
   try {
+    // A POS that has not been activated opens on its activation screen; sign-in is one tap away.
+    if (app === "pos") {
+      const opened = await waitFor(session.evaluate, `(() => {
+        const button = [...document.querySelectorAll("button")].find((entry) => /manager sign-in to set up/i.test(entry.textContent));
+        if (!button || !/activate this register/i.test(document.body.innerText)) return "";
+        button.click();
+        return "opened";
+      })()`);
+      check(app, "an unactivated register opens on activation", opened === "opened", await session.evaluate("document.body.innerText.slice(0, 120)"));
+    }
+
     const url = await waitFor(session.evaluate, "location.pathname.includes('/login') ? location.href : ''");
     check(app, "it routes to its own sign-in screen", Boolean(url), `at ${await session.evaluate("location.href")}`);
 

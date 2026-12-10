@@ -17,5 +17,6 @@ apps/web/.env.production.local
 !apps/web/.env.example
 apps/web/public/version.json
 coverage
+.native-build
 .DS_Store
 README_INTERNAL.md

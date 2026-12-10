@@ -30,6 +30,17 @@ final class LooharAppLaunchTests: XCTestCase {
         return app
     }
 
+    /// A newly installed POS app opens on register activation; the email sign-in sits behind
+    /// "Manager sign-in". The other apps open straight on it.
+    private func openSignIn(_ app: XCUIApplication) {
+        guard bundleIdentifier == "com.loohar.pos" else { return }
+        let manager = app.webViews.buttons["Manager sign-in to set up a new register"]
+        XCTAssertTrue(manager.waitForExistence(timeout: 45), "a new POS install should open on register activation")
+        XCTAssertTrue(app.staticTexts["Activate this register"].exists, "the activation heading is missing")
+        attachScreenshot(app, named: "\(bundleIdentifier)-activation")
+        manager.tap()
+    }
+
     private func attachScreenshot(_ app: XCUIApplication, named name: String) {
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = name
@@ -39,6 +50,7 @@ final class LooharAppLaunchTests: XCTestCase {
 
     func testAppLaunchesAndShowsItsSignInScreen() throws {
         let app = launchApp()
+        openSignIn(app)
 
         let signIn = app.staticTexts["Sign in"]
         XCTAssertTrue(signIn.waitForExistence(timeout: 45), "the app did not render its sign-in screen")
@@ -53,6 +65,7 @@ final class LooharAppLaunchTests: XCTestCase {
     /// the app's origin, or the build carried a wrong URL, this reads "Unavailable" instead.
     func testAppReachesTheApiItWasBuiltAgainst() throws {
         let app = launchApp()
+        openSignIn(app)
 
         let connected = app.staticTexts["Connected"]
         XCTAssertTrue(connected.waitForExistence(timeout: 60), "the app did not report a live API; it cannot reach the environment it was built for")
@@ -63,6 +76,7 @@ final class LooharAppLaunchTests: XCTestCase {
     /// Typing into the web view proves the interface is genuinely interactive, not a static render.
     func testSignInFormAcceptsTyping() throws {
         let app = launchApp()
+        openSignIn(app)
         XCTAssertTrue(app.staticTexts["Sign in"].waitForExistence(timeout: 45))
 
         let emailField = app.textFields.firstMatch
