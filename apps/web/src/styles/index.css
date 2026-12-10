@@ -6032,3 +6032,33 @@ html.loohar-native .pos-register-shell .pos-workflow-topline {
   min-height: 0 !important;
   overflow-y: auto;
 }
+
+/* Phones: the restaurant name takes its own line in the register header. Sharing one row with the
+   status pills and buttons left it a few characters before it was cut off. */
+@media (max-width: 480px) {
+  .pos-enterprise-register .pos-workflow-topline {
+    flex-wrap: wrap;
+    row-gap: 0.35rem;
+  }
+
+  .pos-enterprise-register .pos-mobile-brand {
+    flex: 1 0 100%;
+  }
+
+  .pos-enterprise-register .pos-mobile-brand strong {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .pos-enterprise-register .pos-workflow-topline-actions {
+    margin-left: auto;
+  }
+}
+
+/* The device table scrolls sideways inside its own box. Without this the settings panel stretched to
+   the table's width and pushed the whole page off a phone screen. */
+#settings-pos-kiosk,
+#settings-pos-kiosk #device-management {
+  min-width: 0;
+  max-width: 100%;
+}
