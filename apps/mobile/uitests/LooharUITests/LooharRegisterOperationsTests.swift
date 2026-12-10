@@ -60,6 +60,8 @@ final class LooharRegisterOperationsTests: XCTestCase {
     private func type(into element: XCUIElement, _ value: String, _ step: String) {
         XCTAssertTrue(element.waitForExistence(timeout: 30), "\(step): field exists")
         for _ in 0..<6 where !element.isHittable { app.webViews.firstMatch.swipeUp(velocity: .slow) }
+        // A field scrolled up under the status bar counts as hittable but does not take the tap.
+        for _ in 0..<4 where element.frame.minY < 120 { app.webViews.firstMatch.swipeDown(velocity: .slow) }
         element.tap()
         sleep(1)
         element.typeText(value)
@@ -191,9 +193,7 @@ final class LooharRegisterOperationsTests: XCTestCase {
         XCTAssertTrue(text(containing: "Chicken Momo").waitForExistence(timeout: 30) || button("View current order.*").exists, "the held order comes back with its item")
     }
 
-    /// Run after testHeldOrderSurvivesRestart. That test fails while the register does not load its
-    /// order lists on PIN sign-in; this one shows the held order itself is intact, by opening Recent
-    /// orders first, which does load them.
+    /// Run after testHeldOrderSurvivesRestart: recalls the held order after a visit to Recent orders.
     func testHeldOrderIsRecallableOnceListsAreLoaded() {
         launchAsCashier()
         tap("Recent orders.*", "recent orders loads the lists")
@@ -207,20 +207,143 @@ final class LooharRegisterOperationsTests: XCTestCase {
         XCTAssertTrue(text(containing: "Chicken Momo").waitForExistence(timeout: 30) || button("View current order.*").exists, "the held order comes back with its item")
     }
 
-    /// Interface only, no printer: the receipt opens and Print is accepted by the server. Whether iOS
-    /// then shows a print sheet is recorded in the screenshots.
-    /// Fails today: the PIN register never renders the receipt route, so "Open" does nothing.
+    /// Interface only, no printer: the receipt opens on the register, and Print says plainly that the
+    /// app cannot print instead of doing nothing.
     func testReceiptScreenAcceptsPrint() {
         launchAsCashier()
         tap("Recent orders.*", "recent orders")
         sleep(3)
         tap("Open", "open the newest order")
-        sleep(5)
+        XCTAssertTrue(button("Print").waitForExistence(timeout: 30), "the receipt screen is shown")
+        sleep(3)
         save("90-receipt-screen")
         tap("Print", "print the receipt")
-        XCTAssertTrue(text(containing: "print authorized").waitForExistence(timeout: 30), "the server accepts the print request")
-        sleep(4)
+        XCTAssertTrue(text(containing: "Nothing was sent to a printer").waitForExistence(timeout: 15), "the app says it cannot print")
         save("91-after-print")
+        tap("Back", "close the receipt")
+        XCTAssertTrue(button("Open").waitForExistence(timeout: 15), "back on the order list")
+    }
+
+    // MARK: - Send to Kitchen and open checks. Run in this order.
+
+    private func field(_ label: String) -> XCUIElement { app.webViews.textFields[label] }
+
+    private func chooseOrderType(_ label: String) {
+        let choice = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label ==[c] %@", label)).firstMatch
+        XCTAssertTrue(choice.waitForExistence(timeout: 15), "order type \(label)")
+        choice.tap()
+        sleep(1)
+    }
+
+    func test1SendDineInAndTakeoutToKitchen() {
+        launchAsCashier()
+        openShiftIfNeeded()
+        tap("New order.*", "new order")
+        chooseOrderType("Dine-in")
+        type(into: field("Table"), "12", "table")
+        type(into: field("Server"), "Casey", "server")
+        type(into: field("Guest count"), "2", "guest count")
+        save("A1-dine-in-setup")
+        tap("Start order.*", "start order")
+        tap(".*Chicken Momo.*", "add item")
+        tap("View current order.*", "view order")
+        tap("Send to Kitchen", "send the dine-in order")
+        XCTAssertTrue(button("Register home").waitForExistence(timeout: 60), "the dine-in order is sent without payment")
+        save("A2-dine-in-sent")
+        tap("Register home", "home")
+
+        tap("New order.*", "new order")
+        chooseOrderType("Pickup")
+        type(into: field("Pickup name"), "Priya", "name")
+        type(into: field("Phone"), "3035550100", "phone")
+        pickDateTime("Pickup time")
+        save("A3-takeout-setup")
+        tap("Start order.*", "start order")
+        tap(".*Veg Chowmein.*", "add item")
+        tap("View current order.*", "view order")
+        tap("Send to Kitchen", "send the takeout order")
+        XCTAssertTrue(button("Register home").waitForExistence(timeout: 60), "the takeout order is sent without payment")
+        save("A4-takeout-sent")
+    }
+
+    /// The iOS date and time picker: open it, take today, close it.
+    private func pickDateTime(_ label: String) {
+        let input = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", label)).allElementsBoundByIndex.last!
+        for _ in 0..<6 where !input.isHittable { app.webViews.firstMatch.swipeUp(velocity: .slow) }
+        input.tap()
+        sleep(2)
+        save("A3a-date-picker")
+        let today = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Today")).firstMatch
+        if today.waitForExistence(timeout: 5) { today.tap() }
+        sleep(1)
+        if app.buttons["Done"].exists { app.buttons["Done"].tap() } else { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap() }
+        sleep(1)
+    }
+
+    /// Restart, then add to the dine-in check. Both checks must be there straight after PIN sign-in.
+    func test2RestartRecoversOpenChecksAndAddsItems() {
+        launchAsCashier()
+        // Three: the two checks, and the paid sale from LooharRegisterTests that is still in the kitchen.
+        XCTAssertTrue(button("Open orders.*3 in progress.*").waitForExistence(timeout: 30), "both open checks are counted right after sign-in")
+        save("B1-home-after-restart")
+        tap("Open orders.*", "open orders")
+        XCTAssertTrue(text(containing: "Table 12").waitForExistence(timeout: 15), "the dine-in check shows its table")
+        save("B2-open-checks")
+        // Newest first, so the dine-in check is the second one.
+        tapNth("Add items", 1, "add items to the dine-in check")
+        tap(".*Masala Tea.*", "add item")
+        tap("View current order.*", "view order")
+        save("B3-adding-items")
+        tap("Send to Kitchen", "send the new item")
+        XCTAssertTrue(button("Register home").waitForExistence(timeout: 60), "the added item is sent")
+        save("B4-items-added")
+    }
+
+    private func tapNth(_ label: String, _ index: Int, _ step: String) {
+        let matches = app.webViews.buttons.matching(NSPredicate(format: "label == %@", label))
+        XCTAssertTrue(matches.element(boundBy: index).waitForExistence(timeout: 30), "\(step): \(label) #\(index)")
+        let found = matches.element(boundBy: index)
+        for _ in 0..<8 where !found.isHittable { app.webViews.firstMatch.swipeUp(velocity: .slow) }
+        found.tap()
+        sleep(2)
+    }
+
+    func test3SecondCashierSeesAndPaysTheCheck() {
+        launchAsCashier()
+        tap("Switch or lock", "switch cashier")
+        signIn("Sam", value("LOOHAR_PIN_SECOND"))
+        XCTAssertTrue(button("Open orders.*3 in progress.*").waitForExistence(timeout: 30), "the second cashier sees both checks")
+        openShiftIfNeeded()
+        tap("Open orders.*", "open orders")
+        XCTAssertTrue(text(containing: "Table 12").waitForExistence(timeout: 15))
+        save("C1-second-cashier-open-checks")
+        tapNth("Take payment", 1, "pay the dine-in check")
+        tap("Cash.*", "choose cash")
+        tap(".*Exact.*", "exact amount")
+        save("C2-cash-tender")
+        tap(".*(Complete cash|Take cash|Record cash|Confirm|Complete sale|Complete payment).*", "complete payment")
+        XCTAssertTrue(text(containing: "Payment complete").waitForExistence(timeout: 60), "the check is paid")
+        save("C3-paid")
+        tap("View receipt", "receipt from the paid sale screen")
+        XCTAssertTrue(button("Print").waitForExistence(timeout: 30), "the receipt is shown")
+        sleep(3)
+        save("C4-receipt")
+        tap("Print", "print")
+        XCTAssertTrue(text(containing: "Nothing was sent to a printer").waitForExistence(timeout: 15), "the app says it cannot print")
+        save("C5-print-message")
+        tap("Back", "close the receipt")
+        tap("Done", "finish")
+    }
+
+    func test4ManagerVoidsTheOtherCheck() {
+        launchAsCashier()
+        tap("Open orders.*", "open orders")
+        tap("Void order", "choose void")
+        type(into: app.webViews.textFields["Void reason"], "Guest cancelled the takeout", "reason")
+        tap("Void order", "submit void")
+        approveAsManager("D1-void-authorization")
+        XCTAssertTrue(text(containing: "is voided").waitForExistence(timeout: 60), "the check is voided after the manager approves")
+        save("D2-voided")
     }
 
     /// Records what happens to a cart that was never held when the app is killed.
