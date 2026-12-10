@@ -2,7 +2,10 @@
 // Capacitor project (apps/mobile/<app>). The apps are the web product in a native shell: same
 // screens, same API, same server-computed money.
 //
-//   node scripts/build-native-apps.mjs --app pos|driver|restaurant|customer|all --env staging|production
+//   node scripts/build-native-apps.mjs --app pos|driver|restaurant|customer|all --env staging|production|local
+//
+// "local" builds against an API on this machine (LOOHAR_LOCAL_API_ORIGIN, default http://127.0.0.1:5731)
+// for simulator and emulator testing. Only a loopback origin is accepted.
 //
 // Inside the app the page origin is capacitor://localhost (iOS) or https://localhost (Android), so
 // every API, health and realtime endpoint must be absolute. A relative "/health" would resolve to the
@@ -14,7 +17,8 @@ import { join, resolve } from "node:path";
 
 const ENVIRONMENTS = {
   staging: "https://loohar-api-staging.onrender.com",
-  production: "https://loohar-api.onrender.com"
+  production: "https://loohar-api.onrender.com",
+  local: process.env.LOOHAR_LOCAL_API_ORIGIN || "http://127.0.0.1:5731"
 };
 const APPS = ["pos", "driver", "restaurant", "customer"];
 
@@ -28,6 +32,10 @@ const selected = argument("app", "all");
 const apiOrigin = ENVIRONMENTS[environment];
 if (!apiOrigin) {
   console.error(`Unknown --env ${environment}. Use one of: ${Object.keys(ENVIRONMENTS).join(", ")}.`);
+  process.exit(1);
+}
+if (environment === "local" && !/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(apiOrigin)) {
+  console.error("LOOHAR_LOCAL_API_ORIGIN must be http://127.0.0.1:<port> or http://localhost:<port>.");
   process.exit(1);
 }
 // "all" is the operator apps. The customer app is a consumer release with its own approval, so it is
@@ -82,6 +90,8 @@ for (const app of apps) {
       VITE_API_URL: `${apiOrigin}/api`,
       VITE_API_HEALTH_URL: `${apiOrigin}/health`,
       VITE_REALTIME_URL: apiOrigin,
+      // Lets the bundle accept a loopback realtime origin. Always blank for hosted builds.
+      VITE_LOOHAR_LOCAL_API: environment === "local" ? "true" : "",
       // Passed through from the Android build so the bundle knows which build it belongs to.
       LOOHAR_APP_PACKAGE: process.env.LOOHAR_APP_PACKAGE || `com.loohar.${app}`,
       LOOHAR_VERSION_CODE: process.env.LOOHAR_VERSION_CODE || "",

@@ -130,6 +130,8 @@ export function findApiHosts(directory) {
 }
 
 export function checkEnvironmentHosts(directory, environment) {
+  // A local test build must not be able to reach any hosted API.
+  if (environment === "local") return [...findApiHosts(directory).keys()].map((host) => `local build contains hosted API host ${host}`);
   if (!API_HOSTS[environment]) return [`unknown environment ${environment}`];
   const allowed = API_HOSTS[environment];
   const found = findApiHosts(directory);

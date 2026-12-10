@@ -9,7 +9,8 @@ export default defineConfig(({ command, mode }) => {
     resolveRealtimeOrigin({
       configuredUrl: env.VITE_REALTIME_URL,
       apiOrigin: String(env.VITE_API_URL || "").replace(/\/api\/?$/, ""),
-      development: false
+      // Only the native "local" test build may point at this machine.
+      development: env.VITE_LOOHAR_LOCAL_API === "true"
     });
   }
 

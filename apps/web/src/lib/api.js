@@ -15,7 +15,7 @@ const API_ORIGIN = API_URL.replace(/\/api$/, "");
 const REALTIME_ORIGIN = resolveRealtimeOrigin({
   configuredUrl: import.meta.env.VITE_REALTIME_URL,
   apiOrigin: API_ORIGIN,
-  development: isDev
+  development: isDev || import.meta.env.VITE_LOOHAR_LOCAL_API === "true"
 });
 const rawConfiguredApiHealthUrl = import.meta.env.VITE_API_HEALTH_URL || (isDev ? `${localDevApiOrigin}/health` : "/health");
 const configuredApiHealthUrl = rawConfiguredApiHealthUrl;
