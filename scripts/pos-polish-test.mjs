@@ -10,6 +10,8 @@ const styles = readFileSync(join(root, "apps/web/src/styles/index.css"), "utf8")
 const server = readFileSync(join(root, "apps/api/src/server.js"), "utf8");
 const posRoutes = readFileSync(join(root, "apps/api/src/routes/pos.js"), "utf8");
 const packageJson = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+const menuSearch = readFileSync(join(root, "apps/web/src/apps/pos/menuPerformance.js"), "utf8");
+const posErrors = readFileSync(join(root, "apps/web/src/shared/posErrorMessage.js"), "utf8");
 const failures = [];
 
 function pass(message) {
@@ -61,9 +63,8 @@ if (mode === "all" || mode === "menu-search") {
   assertCheck(includesAll(app, [
     "searchQuery",
     "setSearchQuery",
-    "item.sku",
-    "item.searchAliases"
-  ]) && includesAll(screens, ["Search menu", "setSearchQuery", "pos-entry-toolbar"]), "POS menu has local search without requesting or remounting the page");
+    "filterPosMenuItems"
+  ]) && includesAll(menuSearch, ["item.sku", "item.searchAliases"]) && includesAll(screens, ["Search menu", "setSearchQuery", "pos-entry-toolbar"]), "POS menu has local search without requesting or remounting the page");
   assertCheck(includesAll(styles, [
     ".pos-entry-toolbar",
     ".pos-entry-toolbar label",
@@ -148,9 +149,9 @@ if (mode === "all" || mode === "rate-limit") {
     "inflightLoadRef",
     "loadedOnceRef",
     "Promise.all",
-    "POS is receiving too many requests",
+    "normalizedPosError",
     "Retry POS"
-  ]), "Frontend deduplicates initial POS reads and shows friendly 429 messaging");
+  ]) && posErrors.includes("POS is receiving too many requests"), "Frontend deduplicates initial POS reads and shows friendly 429 messaging");
   assertCheck(!app.includes("Request failed with 429"), "Raw 429 text is not rendered by the POS UI");
   assertCheck(includesAll(server, [
     "posSafeReadPathPattern",
@@ -174,12 +175,11 @@ if (mode === "all" || mode === "empty-states") {
     "Add available menu items in Menu & Catalog"
   ]), "POS empty states are polished and role-aware, with stale live menu preservation");
   assertCheck(includesAll(stateMachine, ["API_OFFLINE", "OFFLINE", "RECOVER", "savePosOrderDraft", "clearPosOrderDraft"]), "Offline and recovery behavior is explicit and preserves only a sanitized order draft");
-  assertCheck(includesAll(app, [
+  assertCheck(includesAll(posErrors, [
     "is not included in the current plan.",
     "POS is not enabled for this restaurant.",
-    "Contact your manager before using this register.",
-    "Review Subscription"
-  ]), "Entitlement errors use role-aware upgrade or manager-contact messaging");
+    "Contact your manager before using this register."
+  ]) && includesAll(app, ["normalizedPosError", "Review Subscription"]), "Entitlement errors use role-aware upgrade or manager-contact messaging");
 }
 
 if (failures.length) {

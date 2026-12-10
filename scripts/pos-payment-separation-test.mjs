@@ -22,7 +22,11 @@ assert.ok(cashSettlementSection.includes('provider: "manual_cash"'), "Cash POS m
 assert.ok(cashSettlementSection.includes('source: "POS_CASH"'), "Cash POS must record zero platform fee cash source");
 assert.ok(!cashSection.includes("restaurantMerchantAccount"), "Cash POS must not require Stripe Connect merchant account");
 assert.ok(!cashSection.includes("stripeChargesEnabled"), "Cash POS must not require Stripe charges");
-assert.ok(!cashSection.includes("STRIPE_CONNECT"), "Cash POS must not use Stripe Connect provider");
+// Cash never creates or calls a card payment. It does look for one: a payment still waiting on a reader
+// must be cancelled before cash is taken, or the guest could be charged twice.
+assert.ok(!cashSettlementSection.includes("STRIPE_CONNECT"), "Cash POS must not use Stripe Connect provider");
+assert.ok(!cashSection.includes("stripeRequest") && !cashSettlementSection.includes("stripeRequest"), "Cash POS must not call the card provider");
+assert.ok(cashSection.includes("POS_CASH_CARD_PAYMENT_OPEN"), "Cash POS must refuse while a card payment is waiting on a reader");
 
 assert.ok(cardSection.includes("restaurantMerchantAccount"), "Card POS must inspect restaurant merchant account");
 assert.ok(cardSection.includes('provider: "STRIPE_CONNECT"'), "Card POS must use Stripe Connect provider");

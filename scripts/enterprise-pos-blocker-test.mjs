@@ -59,7 +59,7 @@ assertCheck(demoLoginEnabled.includes("ENABLE_DEMO_LOGIN") && demoLoginEnabled.i
 assertCheck(findDemoUser.includes('role === "SUPER_ADMIN"') && findDemoUser.includes('role: "SUPER_ADMIN"') && findDemoUser.includes('NOT: userEmailWhere("admin@platform.local")'), "Super Admin staging fixture lookup is role based and avoids production default admin");
 
 assertCheck(!posApiBlock.includes("authRetry: false"), "POS API no longer disables shared auth refresh retry");
-assertCheck(posApiBlock.includes("clearOnUnauthorized: false") && posApiBlock.includes("skipDedupe: true"), "POS API keeps register state and avoids request dedupe for operational calls");
+assertCheck(posApiBlock.includes("clearOnUnauthorized: options.clearOnUnauthorized ?? false") && posApiBlock.includes("skipDedupe: true"), "POS API keeps register state and avoids request dedupe for operational calls");
 assertCheck(posApiBlock.includes('"x-loohar-pos-session"') && posApiBlock.includes("...(options.headers || {})"), "POS auth retry preserves POS session and idempotency headers");
 assertCheck(webApp.includes("function lazyPosScreen") && webApp.includes('import("./apps/pos/PosWorkflowScreens.jsx")') && !webApp.includes('from "./apps/pos/PosWorkflowScreens.jsx"'), "POS workflow screens are route-split with lazy named imports");
 assertCheck(webApp.includes('const DriverPwaApp = lazy(() => import("./apps/driver/DriverApp.jsx"))') && !webApp.includes('from "./apps/driver/DriverApp.jsx"'), "Driver app is route-split out of the initial application bundle");

@@ -42,10 +42,11 @@ assertCheck(requiredScripts.every((scriptName) => packageJson.scripts?.[scriptNa
 assertCheck(packageJson.scripts?.["test:modifier-library"]?.includes("pos-modifier-library-test.mjs"), "POS modifier library regression script is registered");
 
 if (mode === "all" || mode === "performance") {
-  assertCheck(includesAll(posService, [
+  assertCheck(includesAll(modifierValidationService, [
     "normalizeMenuItemModifierGroups",
     "rawLineOptionIds",
-    "normalizeLineOptionIds",
+    "normalizeLineOptionIds"
+  ]) && includesAll(posService, [
     "validateSelectedModifiers",
     "optionGroups: {",
     "options: { orderBy: { sortOrder: \"asc\" } }"

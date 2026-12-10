@@ -32,12 +32,14 @@ const expectedStates = [
   "HELD_ORDERS",
   "RECENT_ORDERS",
   "SHIFT_MANAGEMENT",
+  "OFFLINE_REVIEW",
+  "DAY_CLOSE",
   "REGISTER_SETTINGS",
   "MANAGER_OVERRIDE",
   "RECOVERY"
 ];
 
-assert.deepEqual(Object.values(POS_WORKFLOW), expectedStates, "POS workflow must expose exactly the 22 approved states");
+assert.deepEqual(Object.values(POS_WORKFLOW), expectedStates, "POS workflow must expose exactly the 24 approved states");
 assert.equal(POS_EVENT.HOLD_ORDER, "HOLD_ORDER", "Hold Order must be an event");
 assert.equal(POS_WORKFLOW.HOLD_ORDER, undefined, "Hold Order must not be a workflow state");
 
@@ -130,11 +132,19 @@ for (const value of ["DRIVE_THRU", "CURBSIDE", "CATERING", "posPinHash", "posPin
 for (const value of ["bcrypt.hash", "bcrypt.compare", "POS_PIN_MAX_ATTEMPTS = 5", "POS_PIN_LOCKOUT_MS", "assertStaffLocationAccess", "signPosSessionToken", "recordAudit"]) {
   assert.equal(service.includes(value), true, `POS service security must include ${value}`);
 }
-for (const value of ["normalizePosOrderFieldPolicy", "POS_DELIVERY_ZONE_REQUIRED", "POS_DELIVERY_ZONE_INVALID", "POS_DELIVERY_MINIMUM_NOT_MET", "POS_ORDER_SETUP_REQUIRED"]) {
+for (const value of ["normalizePosOrderFieldPolicy", "POS_ORDER_SETUP_REQUIRED", "resolvePosDeliveryPricingSnapshot"]) {
   assert.equal(service.includes(value), true, `POS service workflow validation must include ${value}`);
 }
+// Delivery zone rules live in the pricing code the server and the offline register share.
+const pricing = read("apps/shared/posOfflinePricing.js");
+for (const value of ["POS_DELIVERY_ZONE_REQUIRED", "POS_DELIVERY_ZONE_INVALID", "POS_DELIVERY_MINIMUM_NOT_MET"]) {
+  assert.equal(pricing.includes(value), true, `POS delivery pricing must include ${value}`);
+}
 assert.equal(service.includes("cents(body?.deliveryFeeCents)"), false, "POS delivery fees must never trust a client-provided amount");
-assert.equal(service.includes("const tipCents = 0"), true, "Cashier-created POS quotes must not manufacture customer tips");
+// The register enters the tip the guest chose; the server refuses invalid or runaway amounts.
+for (const value of ["Math.round(Number(body?.tipCents ?? 0))", "POS_TIP_INVALID", "POS_TIP_TOO_LARGE"]) {
+  assert.equal(service.includes(value), true, `POS tips must be validated on the server: ${value}`);
+}
 for (const value of ["posPinLimiter", '"/:restaurantId/pos/pin"', '"/:restaurantId/pos/unlock"', '"/:restaurantId/pos/open-orders"', '"/:restaurantId/pos/recent-orders"', "requirePosSession"]) {
   assert.equal(routes.includes(value), true, `POS routes must include ${value}`);
 }
@@ -142,13 +152,15 @@ for (const value of ["payload.purpose !== \"POS_SESSION\"", "active: true", "sta
   assert.equal(sessionGuard.includes(value), true, `POS session guard must include ${value}`);
 }
 assert.equal(tokens.includes('purpose: "POS_SESSION"'), true, "POS session tokens must carry a purpose claim");
-assert.equal(app.includes('const posSessionTokenRef = useRef("")'), true, "POS session must be held in memory");
+assert.equal(app.includes('const posSessionTokenRef = useRef(pinRegister?.posSessionToken || "")'), true, "POS session must be held in memory");
 assert.equal(app.includes("localStorage.setItem(\"posSessionToken"), false, "POS session must not enter local storage");
 assert.equal(app.includes("sessionStorage.setItem(\"posSessionToken"), false, "POS session must not enter session storage");
 assert.equal(app.includes("deliveryZoneId: customer.deliveryZoneId || null"), true, "Delivery quotes must identify the tenant delivery zone");
 assert.equal(app.includes("deliveryZones={config?.deliveryZones || []}"), true, "Order setup must receive live delivery zones");
 assert.equal(app.includes("orderFieldPolicy={config?.orderFieldPolicy || {}}"), true, "Order setup must receive the restaurant field policy");
-assert.equal(screens.includes('type="password" name="pos-pin"'), true, "Cashier PIN must use a masked input");
+// The PIN is typed on an on-screen keypad and shown only as dots.
+assert.equal(screens.includes('<span className="filled" key={index} aria-hidden="true" />'), true, "Cashier PIN must be masked");
+assert.equal(screens.includes("{pin}"), false, "Cashier PIN digits must never be rendered");
 assert.equal(screens.includes("cardNumber"), false, "POS screens must not collect raw card numbers");
 assert.equal(screens.includes("pos-tip-selector"), false, "Cashier payment screens must not collect customer gratuity");
 assert.equal(screens.includes("setTipCents"), false, "Cashier payment screens must not mutate customer gratuity");

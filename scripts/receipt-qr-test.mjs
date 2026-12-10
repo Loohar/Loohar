@@ -55,7 +55,7 @@ function checkBranding() {
 }
 
 function checkContent() {
-  assert(workflow.includes("receiptItems(order)"), "server receipt items missing");
+  assert(workflow.includes("items: receiptItems(order,"), "server receipt items missing");
   assert(workflow.includes("receiptTotals(order)"), "server receipt totals missing");
   assert(app.includes("receipt.text?.totals"), "frontend must render server totals text");
   assert(app.includes("modifiers"), "frontend modifier rendering missing");
