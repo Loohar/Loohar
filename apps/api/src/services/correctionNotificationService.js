@@ -24,7 +24,7 @@ export async function ownersToNotify(client, restaurantId) {
   });
 }
 
-export async function notifyCorrectionEvents({ restaurantId, kind, amountCents, actorUserId, orderNumber, events = [], correctionId, reasonCode, approverIds = [], client = prisma, send = sendEmail, now = new Date() }) {
+export async function notifyCorrectionEvents({ restaurantId, kind, amountCents, actorUserId, orderNumber, events = [], correctionId, reasonCode, approverIds = [], unpaid = false, client = prisma, send = sendEmail, now = new Date() }) {
   try {
     const policy = await loadPolicy(client, restaurantId, now);
     const all = new Set(events);
@@ -39,7 +39,7 @@ export async function notifyCorrectionEvents({ restaurantId, kind, amountCents, 
     const owners = (await ownersToNotify(client, restaurantId)).filter((o) => o.email);
     const labels = [...all].map((e) => NOTIFY_LABELS[e] || e);
     const lines = [
-      `Kind: ${kind}`, `Amount: ${dollars(amountCents)}`, `Order: ${orderNumber || "n/a"}`, `Reason code: ${reasonCode}`,
+      `Kind: ${kind}`, unpaid ? `Order value: ${dollars(amountCents)} (unpaid order cancelled; no money was returned)` : `Amount: ${dollars(amountCents)}`, `Order: ${orderNumber || "n/a"}`, `Reason code: ${reasonCode}`,
       `Done by user id: ${actorUserId}`, `Approved by user ids: ${approverIds.join(", ") || "none"}`, `Record id: ${correctionId}`, `Events: ${labels.join("; ")}`
     ];
     let sent = 0;

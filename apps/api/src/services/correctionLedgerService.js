@@ -76,6 +76,7 @@ export async function appendCorrection(tx, input) {
   const now = input.now || new Date();
   const entry = await tx.financialCorrectionEntry.create({
     data: {
+      ...(input.id ? { id: input.id } : {}),
       restaurantId,
       locationId: input.locationId || null,
       kind,

@@ -5,7 +5,7 @@ import { z } from "zod";
 import { prisma } from "../config/prisma.js";
 import { entitlementDecision, FEATURE, FEATURE_LABELS, requiredPlanForFeature, USAGE_LIMIT } from "../config/entitlements.js";
 import { EMPLOYEE_SEAT_ROLES } from "../../../shared/planEntitlements.js";
-import { requireAuth, requireRole, requireTenantAccess } from "../middleware/auth.js";
+import { forbidInSupportSession, requireAuth, requireRole, requireTenantAccess } from "../middleware/auth.js";
 import { listSupportSessions } from "../services/supportSessionService.js";
 import { assertFeatureForRestaurant, assertUsageLimitForRestaurant, assertUsageWithinEntitlement, featureGuard, loadRestaurantEntitlements } from "../middleware/entitlements.js";
 import { validate } from "../middleware/validate.js";
@@ -42,6 +42,9 @@ import { isActiveTaxProfile } from "../services/taxDomain.js";
 import { buildBasicSalesSummary, listRestaurantPayments } from "../services/basicReportingService.js";
 import { POS_PERMISSION } from "../services/posService.js";
 import { assertOrderTransition, closeOnlinePaymentForCancellation, isUnpaidOnlineCheckout } from "../services/orderLifecycleService.js";
+import { UNPAID_VOIDABLE_STATUSES } from "../services/correctionAuthorizationService.js";
+import { cancelUnpaidOrder } from "../services/orderVoidService.js";
+import { hasCollectedMoney } from "../services/unpaidOrderState.js";
 
 const router = Router();
 const restaurantRoles = ["TENANT_OWNER", "RESTAURANT_ADMIN", "RESTAURANT_OWNER", "RESTAURANT_MANAGER"];
@@ -1971,7 +1974,12 @@ router.get("/:restaurantId/orders", async (req, res, next) => {
   }
 });
 
-router.patch("/:restaurantId/orders/:orderId/status", async (req, res, next) => {
+// A restaurant may also give up on an unpaid order that has already left with the driver.
+const DASHBOARD_VOIDABLE_STATUSES = [...UNPAID_VOIDABLE_STATUSES, "PICKED_UP", "ON_THE_WAY"];
+const isOnlineCheckout = (payment) => Boolean(payment?.checkoutIdempotencyKeyHash);
+const forbidSupportCancellation = (req, res, next) => (["CANCELLED", "REJECTED"].includes(req.body?.status) ? forbidInSupportSession(req, res, next) : next());
+
+router.patch("/:restaurantId/orders/:orderId/status", forbidSupportCancellation, async (req, res, next) => {
   try {
     const restaurantId = restaurantIdFor(req);
     const existing = await prisma.order.findUnique({ where: { id_restaurantId: { id: req.params.orderId, restaurantId } }, select: { id: true, status: true } });
@@ -1985,7 +1993,24 @@ router.patch("/:restaurantId/orders/:orderId/status", async (req, res, next) => 
         return res.status(409).json({ error: "This online order has not been paid yet.", code: "ORDER_AWAITING_PAYMENT" });
       }
     }
-    if (["CANCELLED", "REJECTED"].includes(nextStatus)) await closeOnlinePaymentForCancellation(existing.id);
+    if (["CANCELLED", "REJECTED"].includes(nextStatus)) {
+      const money = await prisma.order.findUnique({ where: { id: existing.id }, select: { restaurantOrderPayment: true, payment: { select: { status: true } } } });
+      // Cancelling a submitted order nobody has paid is a void: same authority limits, reason and VOID record
+      // as at the register. An online checkout that was never paid is not a submitted order; it is just closed.
+      if (!hasCollectedMoney(money) && !isOnlineCheckout(money.restaurantOrderPayment)) {
+        const result = await cancelUnpaidOrder({
+          restaurantId, user: req.user, orderId: existing.id, newStatus: nextStatus,
+          reason: req.body.reason || req.body.note, reasonCode: req.body.reasonCode || "OTHER_WITH_NOTE",
+          approvalIds: Array.isArray(req.body.approvalIds) ? req.body.approvalIds.map(String).slice(0, 5) : [],
+          mfaCode: req.body.mfaCode || null, idempotencyKey: req.get("idempotency-key") || `dashboard-void-${existing.id}`,
+          voidableStatuses: DASHBOARD_VOIDABLE_STATUSES
+        });
+        const voided = await prisma.order.findUnique({ where: { id: existing.id }, include: { statusHistory: true, delivery: true, customer: true, restaurant: true, items: true, location: true } });
+        if (!result.replayed) await Promise.allSettled([notifyOrderStatusUpdate({ order: voided })]);
+        return res.json({ order: voided, void: result });
+      }
+      await closeOnlinePaymentForCancellation(existing.id);
+    }
     // Conditional on the status we validated so concurrent changes cannot skip the transition rules.
     const moved = await prisma.order.updateMany({ where: { id: existing.id, restaurantId, status: existing.status }, data: { status: nextStatus } });
     if (moved.count !== 1) return res.status(409).json({ error: "Order status changed; refresh and try again.", code: "ORDER_STATUS_CONFLICT" });

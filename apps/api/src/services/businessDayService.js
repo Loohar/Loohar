@@ -59,10 +59,15 @@ async function collect({ client, restaurantId, locationId, businessDate, timeZon
   const day = new Date(`${businessDate}T00:00:00Z`);
   const entries = await client.financialCorrectionEntry.findMany({
     where: { restaurantId, postedBusinessDate: day, status: { not: "FAILED" }, ...(locationId ? { locationId } : {}) },
-    select: { kind: true, amountCents: true, taxDeltaCents: true, tipDeltaCents: true, businessDate: true, tender: true, cashLedgerEntryId: true }
+    select: { kind: true, amountCents: true, taxDeltaCents: true, tipDeltaCents: true, businessDate: true, tender: true, cashLedgerEntryId: true, afterJson: true }
   });
-  const corrections = { count: entries.length, byKind: {}, amountCents: 0, taxDeltaCents: 0, tipDeltaCents: 0, priorPeriodCount: 0, priorPeriodAmountCents: 0, cashRefundCents: 0 };
-  for (const e of entries) {
+  // A cancelled order nobody paid moved no money. It is listed by itself, never among the corrections or refunds.
+  const isUnpaidVoid = (e) => e.kind === "VOID" && e.amountCents === 0;
+  const cancelled = entries.filter(isUnpaidVoid);
+  const unpaidVoids = { count: cancelled.length, originalValueCents: cancelled.reduce((sum, e) => sum + (e.afterJson?.originalOrderValueCents || 0), 0), financialImpactCents: 0 };
+  const moneyEntries = entries.filter((e) => !isUnpaidVoid(e));
+  const corrections = { count: moneyEntries.length, byKind: {}, amountCents: 0, taxDeltaCents: 0, tipDeltaCents: 0, priorPeriodCount: 0, priorPeriodAmountCents: 0, cashRefundCents: 0 };
+  for (const e of moneyEntries) {
     const k = (corrections.byKind[e.kind] ||= { count: 0, amountCents: 0 });
     k.count += 1; k.amountCents += e.amountCents;
     corrections.amountCents += e.amountCents; corrections.taxDeltaCents += e.taxDeltaCents; corrections.tipDeltaCents += e.tipDeltaCents;
@@ -86,7 +91,7 @@ async function collect({ client, restaurantId, locationId, businessDate, timeZon
   const reconciliation = reconcile({ unledgeredRefunds, cashRefundLedgerCents, cashRefundCorrectionCents: corrections.cashRefundCents, drawerDiscrepancyCents, drawerAbsoluteCents: closedSessions.reduce((sum, s) => sum + Math.abs(s.discrepancyCents || 0), 0), openSessions, openShifts, pendingRefunds });
   // A tip chosen before payment is already part of the captured amount, so it is not added again.
   const netCollectedCents = sales.capturedCents + corrections.amountCents - (corrections.byKind.TIP_ADJUSTMENT?.amountCents || 0);
-  const totals = { businessDate, timeZone, sales, corrections, netCollectedCents, closedDrawerSessions: closedSessions.length };
+  const totals = { businessDate, timeZone, sales, corrections, unpaidVoids, netCollectedCents, closedDrawerSessions: closedSessions.length };
   return { totals, reconciliation, unledgeredRefundIds: unledgeredRefunds.map((r) => r.id) };
 }
 

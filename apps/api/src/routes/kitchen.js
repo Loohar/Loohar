@@ -183,14 +183,14 @@ async function updateKitchenOrderStatus(req, res, next) {
       return res.status(409).json({ error: "This order is closed.", code: "ORDER_STATUS_FINAL" });
     }
 
-    const order = await prisma.order.update({
-      where: { id_restaurantId: { id: existing.id, restaurantId: restaurant.id } },
-      data: {
-        status,
-        statusHistory: { create: { status, note: req.body.note || `Kitchen marked ${requested}`, changedBy: req.user.id } }
-      },
-      include: includeKitchenOrder()
+    // Conditional on the status just read: a void or new items that landed meanwhile are never overwritten.
+    const order = await prisma.$transaction(async (tx) => {
+      const moved = await tx.order.updateMany({ where: { id: existing.id, restaurantId: restaurant.id, status: existing.status }, data: { status } });
+      if (moved.count !== 1) return null;
+      await tx.orderStatusHistory.create({ data: { orderId: existing.id, status, note: req.body.note || `Kitchen marked ${requested}`, changedBy: req.user.id } });
+      return tx.order.findUnique({ where: { id: existing.id }, include: includeKitchenOrder() });
     });
+    if (!order) return res.status(409).json({ error: "Order status changed; refresh and try again.", code: "ORDER_STATUS_CONFLICT" });
     emitOrderUpdate(order);
     emitKitchenUpdate(order);
     await Promise.allSettled([notifyOrderStatusUpdate({ order })]);

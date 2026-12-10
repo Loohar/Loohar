@@ -294,10 +294,22 @@ export async function collectTerminalPayment({ restaurantId, user, orderId, read
       })
     });
     paymentIntentId = intent.id;
-    await prisma.restaurantOrderPayment.update({
-      where: { id: payment.id },
-      data: { providerPaymentIntentId: intent.id, providerClientSecret: null }
+    // The order may have been voided while the provider was answering. The reference is stored under the
+    // same lock a void takes; if the order is gone the new intent is cancelled and never reaches a reader.
+    const stillOpen = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`order-payment:${order.id}`}))`;
+      const [current] = await tx.$queryRaw`SELECT status::text AS status FROM "Order" WHERE id = ${order.id}`;
+      if (["CANCELLED", "REJECTED"].includes(current?.status)) return false;
+      await tx.restaurantOrderPayment.update({
+        where: { id: payment.id },
+        data: { providerPaymentIntentId: intent.id, providerClientSecret: null }
+      });
+      return true;
     });
+    if (!stillOpen) {
+      await stripeRequest({ secretKey: connectSecretKey(), path: `/payment_intents/${intent.id}/cancel`, stripeAccount: merchant.stripeAccountId, body: stripeForm({}) }).catch(() => null);
+      throw httpError("This order is closed.", 409, { code: "POS_ORDER_CLOSED" });
+    }
   }
 
   const readerAction = await terminalRequest({
@@ -384,19 +396,25 @@ export async function cancelTerminalPayment({ restaurantId, user, readerId, orde
     });
     const payment = order?.restaurantOrderPayment;
     if (payment && payment.provider === "STRIPE_CONNECT" && !PAYABLE_BLOCKING_STATUSES.has(payment.status)) {
+      // The order is released only when the provider confirms the attempt is cancelled. Otherwise the
+      // card could still be charged, so the payment stays as it is.
+      let confirmed = !payment.providerPaymentIntentId;
       if (payment.providerPaymentIntentId) {
-        await stripeRequest({
+        const cancelledIntent = await stripeRequest({
           secretKey: connectSecretKey(),
           path: `/payment_intents/${payment.providerPaymentIntentId}/cancel`,
           stripeAccount: merchant.stripeAccountId,
           body: stripeForm({})
         }).catch(() => null);
+        confirmed = cancelledIntent?.status === "canceled";
       }
-      const released = await prisma.restaurantOrderPayment.updateMany({
-        where: { id: payment.id, status: { notIn: ["PAID", "AUTHORIZED", "PARTIALLY_REFUNDED", "REFUNDED", "PROCESSING"] } },
-        data: { status: "CANCELED", providerPaymentIntentId: null, providerClientSecret: null }
-      });
-      if (released.count) releasedOrderId = order.id;
+      if (confirmed) {
+        const released = await prisma.restaurantOrderPayment.updateMany({
+          where: { id: payment.id, providerPaymentIntentId: payment.providerPaymentIntentId, status: { notIn: ["PAID", "AUTHORIZED", "PARTIALLY_REFUNDED", "REFUNDED", "PROCESSING"] } },
+          data: { status: "CANCELED", providerPaymentIntentId: null, providerClientSecret: null }
+        });
+        if (released.count) releasedOrderId = order.id;
+      }
     }
   }
 

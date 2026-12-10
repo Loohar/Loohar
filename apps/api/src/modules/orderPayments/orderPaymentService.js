@@ -849,6 +849,8 @@ async function issueLoyaltyPoints(order, client = prisma) {
 // Late or repeated payment events must not re-run paid side effects or downgrade a settled payment.
 const ORDER_PAYMENT_SETTLED_STATUSES = new Set(["PAID", "PARTIALLY_REFUNDED", "REFUNDED"]);
 
+const PAY_AFTER_PREPARATION_STATUSES = ["ACCEPTED", "PREPARING", "READY", "DELIVERED"];
+
 export async function markOrderPaymentPaid({ payment, providerChargeId }) {
   // Claiming settlement with a conditional update inside one transaction means concurrent
   // deliveries apply side effects once, and a failure never leaves PAID on an unaccepted order.
@@ -868,9 +870,12 @@ export async function markOrderPaymentPaid({ payment, providerChargeId }) {
     const accepted = await tx.order.updateMany({ where: { id: payment.orderId, status: "PENDING" }, data: { status: "ACCEPTED" } });
     if (accepted.count === 0) {
       const current = await tx.order.findUnique({ where: { id: payment.orderId }, select: { status: true } });
-      return { unexpectedOrderStatus: current?.status || "MISSING" };
+      // A check sent to the kitchen may be paid after it is made or served. The kitchen status stays as it is.
+      const registerCheck = payment.quoteJson?.source === "POS_TERMINAL" && PAY_AFTER_PREPARATION_STATUSES.includes(current?.status);
+      if (!registerCheck) return { unexpectedOrderStatus: current?.status || "MISSING" };
+    } else {
+      await tx.orderStatusHistory.create({ data: { orderId: payment.orderId, status: "ACCEPTED", note: "Restaurant order payment succeeded" } });
     }
-    await tx.orderStatusHistory.create({ data: { orderId: payment.orderId, status: "ACCEPTED", note: "Restaurant order payment succeeded" } });
     const order = await tx.order.findUnique({
       where: { id: payment.orderId },
       include: { restaurant: true, customer: true, items: true, statusHistory: true }

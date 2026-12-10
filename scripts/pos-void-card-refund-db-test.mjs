@@ -269,7 +269,7 @@ test("void of a submitted unpaid order: a cashier always needs a manager PIN app
   assert.equal(done.status, 201, `${done.json.code} ${done.json.error}`);
   assert.equal(await orderStatus(sale.orderId), "CANCELLED");
   const entry = await prisma.financialCorrectionEntry.findUnique({ where: { id: done.json.correctionId } });
-  assert.deepEqual([entry.kind, entry.amountCents, entry.orderId, entry.createdByUserId, entry.reasonCode, entry.deviceId], ["NOTE", 0, sale.orderId, S.vCashier.id, "ENTERED_IN_ERROR", S.vMgrTill.device.id]);
+  assert.deepEqual([entry.kind, entry.amountCents, entry.orderId, entry.createdByUserId, entry.reasonCode, entry.deviceId], ["VOID", 0, sale.orderId, S.vCashier.id, "ENTERED_IN_ERROR", S.vMgrTill.device.id]);
   assert.equal(entry.afterJson.voidedCents, sale.total);
   const used = await prisma.financialCorrectionApproval.findUnique({ where: { id: fresh.json.approvalId } });
   assert.deepEqual([used.approverUserId, used.requestedByUserId, used.consumedByEntryId], [S.vMgr.id, S.vCashier.id, entry.id], "both people recorded on the approval");
@@ -293,13 +293,19 @@ test("void: above the cashier limit the cashier path is refused; a paid order is
   assert.equal((await approveVoid(S.vTill, big.orderId, big.total)).json.code, "CORRECTION_ABOVE_CASHIER_LIMIT");
   assert.equal((await voidOrder(S.vTill, big.orderId)).json.code, "CORRECTION_DENIED", "the cashier path is refused outright");
   assert.equal(await orderStatus(big.orderId), "PENDING");
-  // A manager may not void it alone either (an owner decides above $50); an owner can.
-  assert.equal((await voidOrder(S.vMgrTill, big.orderId)).json.code, "CORRECTION_APPROVAL_REQUIRED");
-  const byOwner = await voidOrder(S.vOwnerTill, big.orderId);
-  assert.equal(byOwner.status, 201, `${byOwner.json.code} ${byOwner.json.error}`);
+  // A manager voids it on their own sign-in, up to the manager limit.
+  const byManager = await voidOrder(S.vMgrTill, big.orderId);
+  assert.equal(byManager.status, 201, `${byManager.json.code} ${byManager.json.error}`);
   assert.equal(await orderStatus(big.orderId), "CANCELLED");
   const audit = await prisma.auditLog.findFirst({ where: { restaurantId: S.v.restaurant.id, action: "pos.order.voided", entityId: big.orderId } });
-  assert.deepEqual([audit.actorUserId, audit.metadataJson.approverUserIds], [S.vOwner.id, []]);
+  assert.deepEqual([audit.actorUserId, audit.metadataJson.approverUserIds], [S.vMgr.id, []]);
+  // Above the manager limit it takes an owner.
+  const huge = await submitOrder(S.vTill, [["seventyFive"], ["seventyFive"], ["seventyFive"], ["seventyFive"]]);
+  assert.ok(huge.total > 25000);
+  assert.equal((await voidOrder(S.vMgrTill, huge.orderId)).json.code, "CORRECTION_APPROVAL_REQUIRED");
+  assert.equal(await orderStatus(huge.orderId), "PENDING");
+  const byOwner = await voidOrder(S.vOwnerTill, huge.orderId);
+  assert.equal(byOwner.status, 201, `${byOwner.json.code} ${byOwner.json.error}`);
 
   const paid = await submitOrder(S.vTill, [["ten"]]);
   const pay = await S.vTill.post("/payments/cash", { orderId: paid.orderId, amountCents: paid.total });
