@@ -1,6 +1,6 @@
 // The activated register: one device credential in the platform keystore, then a short-lived session per
 // employee PIN. The credential only lists staff and exchanges a PIN; it cannot take or change an order.
-import { authStorage } from "../../shared/browserStorage.js";
+import { authStorage, secureWriteSaved } from "../../shared/browserStorage.js";
 import { clearSession, storeSession } from "../../shared/auth.js";
 
 const KEY = "deviceCredential";
@@ -32,6 +32,8 @@ export function createRegisterClient({ apiUrl, fetchImpl = (...args) => fetch(..
       // Whoever was signed in on this device before activation is signed out.
       clearSession("register_activated", { emit: false });
       authStorage.setItem(KEY, out.credential);
+      // Only report activated once the credential is stored: the code cannot be used a second time.
+      return { saved: await secureWriteSaved(KEY) };
     },
     staff: () => call("/api/device/staff"),
     async signIn(staffId, pin) {
@@ -58,8 +60,8 @@ export function createRegisterClient({ apiUrl, fetchImpl = (...args) => fetch(..
       if (assetTag?.trim()) await call(`${base}/${device.id}/assignment`, { method: "PATCH", token, headers, body: { assetTag: assetTag.trim() } });
       const { code } = await call(`${base}/${device.id}/enrolment-code`, { method: "POST", token, headers, body: {} });
       await call("/api/auth/logout", { method: "POST", token, body: { refreshToken } }).catch(() => {});
-      await api.activate(code);
-      return device;
+      const { saved } = await api.activate(code);
+      return { ...device, saved };
     }
   };
   return api;

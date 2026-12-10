@@ -1,7 +1,7 @@
 // The native register's device credential: kept apart from employee sessions and never sent with one.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { attachSecureStore, authStorage } from "../apps/web/src/shared/browserStorage.js";
+import { attachSecureStore, authStorage, memoryOnlySecureStore } from "../apps/web/src/shared/browserStorage.js";
 import { posRegisterDrawer } from "../apps/web/src/apps/pos/registerDrawer.js";
 import { createRegisterClient } from "../apps/web/src/apps/pos/registerDevice.js";
 
@@ -54,6 +54,17 @@ test("manager setup creates, tags and activates a register, then signs the manag
   assert.equal(calls.at(-1).headers.Authorization, undefined);
   assert.equal(keystore.has("accessToken"), false);
   assert.equal(keystore.get("deviceCredential"), "device-secret");
+});
+
+test("activation says when the keystore did not keep the credential", async () => {
+  const works = { get: async () => "", set: async () => {}, remove: async () => {} };
+  await attachSecureStore(works, null);
+  assert.deepEqual(await client.activate("code"), { saved: true });
+  for (const broken of [{ ...works, set: async () => { throw new Error("keystore write failed"); } }, memoryOnlySecureStore]) {
+    await attachSecureStore(broken, null);
+    assert.deepEqual(await client.activate("code"), { saved: false });
+    assert.equal(authStorage.getItem("deviceCredential"), "device-secret", "the register still works until it is closed");
+  }
 });
 
 test("a register only ever shows its own cash drawer", () => {

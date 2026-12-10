@@ -39,8 +39,8 @@ export default function RegisterSetup({ client, onDone }) {
     setBusy(true);
     setMessage("");
     try {
-      await client.setUp({ ...form, token: session.token, refreshToken: session.refreshToken, restaurantId: user.restaurantId, fingerprint: posDeviceFingerprint() });
-      onDone();
+      const { saved } = await client.setUp({ ...form, token: session.token, refreshToken: session.refreshToken, restaurantId: user.restaurantId, fingerprint: posDeviceFingerprint() });
+      onDone(saved);
     } catch (error) {
       setMessage(error.message);
       setBusy(false);

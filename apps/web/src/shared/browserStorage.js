@@ -34,6 +34,10 @@ function browserStorage() {
 // They never touch localStorage there.
 const SECURE_KEYS = new Set(["accessToken", "refreshToken", "deviceCredential"]);
 let secureStore = null;
+const secureWrites = new Map();
+
+// Resolves false when the latest keystore write of this key failed, so the value will be gone after a restart.
+export const secureWriteSaved = (key) => secureWrites.get(key) || Promise.resolve(true);
 
 function isSecureKey(key) {
   return Boolean(secureStore) && SECURE_KEYS.has(key);
@@ -80,7 +84,7 @@ export async function attachSecureStore(store, legacyStorage = browserStorage())
 // next launch, rather than falling back to WebView storage.
 export const memoryOnlySecureStore = Object.freeze({
   async get() { return ""; },
-  async set() {},
+  async set() { throw new Error("The device keystore is unavailable."); },
   async remove() {}
 });
 
@@ -99,7 +103,7 @@ export const authStorage = {
     const stringValue = String(value);
     if (isSecureKey(key)) {
       memoryStorage.set(key, stringValue);
-      secureStore.set(key, stringValue).catch(() => {});
+      secureWrites.set(key, new Promise((resolve) => resolve(secureStore.set(key, stringValue))).then(() => true, () => false));
       return;
     }
     const storage = browserStorage();

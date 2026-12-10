@@ -7,6 +7,7 @@ import RegisterSetup from "./RegisterSetup.jsx";
 import { activatedCredential, createRegisterClient, forgetActivation } from "./registerDevice.js";
 
 const client = createRegisterClient({ apiUrl: API_URL });
+const NOT_SAVED = "This device could not save the activation. The register works until the app is closed, then it needs a new activation code. Tell your manager.";
 const KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "Clear", "0", "Delete"];
 
 export default function RegisterGate({ children }) {
@@ -84,7 +85,7 @@ export default function RegisterGate({ children }) {
     return (
       <>
         {children}
-        {activatedCredential() ? null : <RegisterSetup client={client} onDone={() => { setMode("staff"); loadStaff(); }} />}
+        {activatedCredential() ? null : <RegisterSetup client={client} onDone={async (saved) => { setMode("staff"); await loadStaff(); if (!saved) setMessage(NOT_SAVED); }} />}
       </>
     );
   }
@@ -120,7 +121,7 @@ export default function RegisterGate({ children }) {
       {message ? <p className="panel text-sm" role="alert">{message}</p> : null}
 
       {mode === "activate" ? (
-        <form className="panel flex flex-col gap-3" onSubmit={(event) => { event.preventDefault(); run(async () => { await client.activate(code); setCode(""); setMode("staff"); await loadStaff(); }); }}>
+        <form className="panel flex flex-col gap-3" onSubmit={(event) => { event.preventDefault(); run(async () => { const { saved } = await client.activate(code); setCode(""); setMode("staff"); await loadStaff(); if (!saved) setMessage(NOT_SAVED); }); }}>
           <h2 className="font-bold">Activate this register</h2>
           <p className="text-sm">New register: a manager signs in below and chooses Set up this device. Replacing a device: enter the activation code created for that register in the back office.</p>
           <label className="text-sm">Activation code
