@@ -28,6 +28,9 @@ import {
 } from "../../../shared/posOfflinePricing.js";
 import { DEVICE_TYPE_USAGE_LIMIT, POS_SESSION_DEVICE_TYPES, deviceTypesForUsageLimit } from "../../../shared/planEntitlements.js";
 import { parseAssetTag } from "./deviceFleetService.js";
+import { kitchenTicket, menuCategories } from "./kitchenTicketService.js";
+import { describeChecks } from "./posOpenCheckService.js";
+import { SETTLED_PAYMENT_STATUSES } from "./unpaidOrderState.js";
 
 export const POS_PERMISSION = {
   ACCESS: "POS_ACCESS",
@@ -528,16 +531,36 @@ export async function listPosOrders({ restaurantId, user, deviceId, fingerprint,
       restaurantId,
       ...(locationId ? { locationId } : { locationId: null }),
       ...(orderNumber ? { orderNumber: { contains: orderNumber, mode: "insensitive" } }
-        : recent ? { createdAt: { gte: since } } : { status: { in: OPEN_ORDER_STATUSES } })
+        : recent ? { createdAt: { gte: since } } : { OR: [{ status: { in: OPEN_ORDER_STATUSES } }, { id: { in: await servedUnpaidCheckIds(restaurantId, locationId) } }] })
     },
     include: {
       customer: true, items: true, payment: true, location: true,
       restaurantOrderPayment: { include: { refunds: { select: { amountCents: true, status: true } } } }
     },
     orderBy: { createdAt: "desc" },
-    take: 50
+    take: recent || orderNumber ? 50 : 200
   });
-  return { orders, locationId, scope: orderNumber ? "SEARCH" : recent ? "TODAY" : "OPEN" };
+  return { orders: await describeChecks(restaurantId, orders), locationId, scope: orderNumber ? "SEARCH" : recent ? "TODAY" : "OPEN" };
+}
+
+// A table that has been served but has not paid is still an open check.
+async function servedUnpaidCheckIds(restaurantId, locationId) {
+  const sessions = await prisma.posOrderSession.findMany({
+    where: { restaurantId, locationId, status: "SUBMITTED", orderId: { not: null }, createdAt: { gte: new Date(Date.now() - 7 * 24 * 3600_000) } },
+    select: { orderId: true }
+  });
+  if (!sessions.length) return [];
+  const served = await prisma.order.findMany({
+    where: {
+      restaurantId, id: { in: sessions.map((session) => session.orderId) }, status: "DELIVERED",
+      AND: [
+        { OR: [{ restaurantOrderPayment: { is: null } }, { restaurantOrderPayment: { is: { status: { notIn: [...SETTLED_PAYMENT_STATUSES] } } } }] },
+        { OR: [{ payment: { is: null } }, { payment: { is: { status: { in: ["PENDING", "FAILED"] } } } }] }
+      ]
+    },
+    select: { id: true }
+  });
+  return served.map((order) => order.id);
 }
 
 export async function touchDevice({ restaurantId, deviceId, fingerprint }) {
@@ -998,7 +1021,7 @@ export async function posMenuAvailabilityDiagnostics(restaurantId, categories = 
   };
 }
 
-async function resolvePosLocationId(restaurantId, requestedLocationId) {
+export async function resolvePosLocationId(restaurantId, requestedLocationId) {
   const locationId = String(requestedLocationId || "").trim();
   const location = await prisma.restaurantLocation.findFirst({
     where: {
@@ -1188,6 +1211,28 @@ function receiptPayload({ order, quote, payment = null }) {
   };
 }
 
+async function initialKitchenPayload(tx, { restaurantId, order, kitchenLineItems, tableNumber }) {
+  const ticket = kitchenTicket({ type: "NEW", order, items: kitchenLineItems, revision: 1, tableNumber, categories: await menuCategories(tx, restaurantId, kitchenLineItems) });
+  return { ...receiptPayload({ order, quote: { lineItemsJson: kitchenLineItems } }), documentType: ticket.documentType, revision: ticket.revision, tableNumber: ticket.tableNumber, ticketText: ticket.ticketText, items: kitchenLineItems.map((line, index) => ({ ...line, categoryId: ticket.items[index]?.categoryId || null })) };
+}
+
+// What makes two submissions "the same order": the items, not the quote that priced them.
+const cartFingerprint = (quote) => JSON.stringify([quote.orderType, (quote.lineItemsJson || []).map((line) => [line.menuItemId, line.quantity, [...(line.optionIds || [])].sort(), line.specialInstructions || ""])]);
+
+// The earlier result of a submission sent again with the same Idempotency-Key.
+async function replayedSubmission(restaurantId, newSessionId, quote) {
+  if (!newSessionId) return null;
+  const session = await prisma.posOrderSession.findFirst({ where: { id: newSessionId, restaurantId } });
+  if (!session?.orderId) return null;
+  const first = session.quoteId === quote.id ? quote : await prisma.orderQuote.findFirst({ where: { id: session.quoteId, restaurantId } });
+  if (!first || cartFingerprint(first) !== cartFingerprint(quote)) throw httpError("This Idempotency-Key was already used for a different order.", 409, { code: "POS_IDEMPOTENCY_KEY_REUSED" });
+  const [order, receipt] = await Promise.all([
+    prisma.order.findUnique({ where: { id: session.orderId }, include: { customer: true, location: true, items: true, statusHistory: { orderBy: { createdAt: "asc" } } } }),
+    prisma.posReceipt.findFirst({ where: { restaurantId, orderId: session.orderId, kind: "KITCHEN_TICKET" }, orderBy: { createdAt: "asc" } })
+  ]);
+  return { order, receipt, replayed: true };
+}
+
 async function nextOrderNumber(tx, restaurantId) {
   for (let attempt = 0; attempt < 5; attempt += 1) {
     // The clock alone is not unique: two sales saved in the same millisecond cannot see each other's
@@ -1206,6 +1251,7 @@ async function createPosOrderTransaction({
   quote,
   normalizedCustomer,
   sessionId = null,
+  newSessionId = null,
   notes = "",
   deviceId = null,
   timing = {}
@@ -1254,7 +1300,8 @@ async function createPosOrderTransaction({
             modifiers: line.modifiers || line.options || [],
             optionIds: line.optionIds || line.modifierOptionIds || [],
             specialInstructions: line.specialInstructions || "",
-            sendToKitchen: line.sendToKitchen !== false
+            sendToKitchen: line.sendToKitchen !== false,
+            ...(line.sendToKitchen !== false ? { kitchen: { revision: 1, addedAt: new Date().toISOString(), addedByUserId: user.id } } : {})
           }
         }))
       },
@@ -1301,11 +1348,20 @@ async function createPosOrderTransaction({
       }
     });
   }
-  if (sessionId) {
-    await tx.posOrderSession.updateMany({
-      where: { id: sessionId, restaurantId },
-      data: { status: "SUBMITTED", orderId: order.id, submittedAt: new Date(), updatedByUserId: user.id }
+  // The register's session keeps the table and party with the order, so an open check can be found again
+  // by any cashier on any restart. Only those operational details are kept, not the guest's contact data.
+  const party = Object.fromEntries(["tableNumber", "seat", "server", "guestCount"].filter((field) => normalizedCustomer?.[field]).map((field) => [field, String(normalizedCustomer[field]).slice(0, 80)]));
+  const submitted = { status: "SUBMITTED", orderId: order.id, quoteId: quote.id, submittedAt: new Date() };
+  let checkSessionId = sessionId;
+  const resumed = sessionId
+    ? await tx.posOrderSession.updateMany({ where: { id: sessionId, restaurantId }, data: { ...submitted, customerJson: party, updatedByUserId: user.id } })
+    : { count: 0 };
+  if (!resumed.count) {
+    const session = await tx.posOrderSession.create({
+      data: { ...(newSessionId ? { id: newSessionId } : {}), restaurantId, locationId: quote.locationId, deviceId, orderType: quote.orderType, cartJson: { lineItems: [] }, customerJson: party, createdByUserId: user.id, ...submitted },
+      select: { id: true }
     });
+    checkSessionId = session.id;
   }
   const kitchenLineItems = quote.lineItemsJson.filter((line) => line.sendToKitchen !== false);
   const receiptStartedAt = Date.now();
@@ -1314,11 +1370,11 @@ async function createPosOrderTransaction({
       restaurantId,
       locationId: quote.locationId,
       deviceId,
-      sessionId,
+      sessionId: checkSessionId,
       orderId: order.id,
       receiptNumber: randomReceiptNumber("POS"),
       kind: "KITCHEN_TICKET",
-      payloadJson: receiptPayload({ order, quote: { lineItemsJson: kitchenLineItems } }),
+      payloadJson: await initialKitchenPayload(tx, { restaurantId, order, kitchenLineItems, tableNumber: party.tableNumber }),
       createdByUserId: user.id
     }
   }) : null;
@@ -1334,13 +1390,22 @@ export async function submitPosOrder({
   customerJson = {},
   notes = "",
   deviceId = null,
-  entitlementVerified = false
+  entitlementVerified = false,
+  idempotencyKey = null,
+  registerLocationId = null
 }) {
   const serviceStartedAt = Date.now();
   if (!entitlementVerified) await assertPosFeature(restaurantId, "POST");
   await assertPosPermission(user, restaurantId, POS_PERMISSION.SEND_TO_KITCHEN);
   const quote = await prisma.orderQuote.findFirst({ where: { id: quoteId, restaurantId } });
   if (!quote || quote.voidedAt) throw httpError("POS quote not found.", 404);
+  if (registerLocationId && quote.locationId !== registerLocationId) {
+    throw httpError("That order was priced for another location.", 409, { code: "POS_QUOTE_LOCATION_MISMATCH" });
+  }
+  // With a key, sending the same order again (double tap, lost reply) returns the first one.
+  const newSessionId = idempotencyKey ? `posk_${crypto.createHash("sha256").update(`${restaurantId}|${idempotencyKey}`).digest("hex").slice(0, 32)}` : null;
+  const earlier = await replayedSubmission(restaurantId, newSessionId, quote);
+  if (earlier) return earlier;
   if (quote.expiresAt < new Date()) throw httpError("POS quote expired. Recalculate the cart.", 409);
   if (quote.acceptedAt) throw httpError("POS quote has already been submitted.", 409);
   requireCurrentQuoteTaxSnapshot(quote);
@@ -1348,17 +1413,26 @@ export async function submitPosOrder({
 
   const transactionStartedAt = Date.now();
   const transactionTiming = {};
-  const result = await prisma.$transaction((tx) => createPosOrderTransaction({
-    tx,
-    restaurantId,
-    user,
-    quote,
-    normalizedCustomer,
-    sessionId,
-    notes,
-    deviceId,
-    timing: transactionTiming
-  }));
+  let result;
+  try {
+    result = await prisma.$transaction((tx) => createPosOrderTransaction({
+      tx,
+      restaurantId,
+      user,
+      quote,
+      normalizedCustomer,
+      sessionId,
+      newSessionId,
+      notes,
+      deviceId,
+      timing: transactionTiming
+    }));
+  } catch (error) {
+    // The same request, running at the same moment, got there first.
+    const first = await replayedSubmission(restaurantId, newSessionId, quote);
+    if (first) return first;
+    throw error;
+  }
   const dbTransactionMs = Date.now() - transactionStartedAt;
   const kdsStartedAt = Date.now();
   emitKitchenTicketCreated(result.order);

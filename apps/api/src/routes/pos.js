@@ -47,6 +47,7 @@ import {
 import { refundCashPayment } from "../services/cashRefundService.js";
 import { refundCardPaymentAtRegister } from "../services/cardRefundService.js";
 import { voidUnpaidOrder } from "../services/orderVoidService.js";
+import { addItemsToOpenOrder, assignCheckTable, changeItemInstructions, getCheck } from "../services/posOpenCheckService.js";
 import { addCorrectionNote, listCorrections } from "../services/financialCorrectionService.js";
 import { approveCorrectionRequest, approveCorrectionWithManagerPin, cashierLimit, correctionLimitsForSettings, registerApprovers, setCashierLimit, setCorrectionLimits } from "../services/correctionAuthorizationService.js";
 import { closeBusinessDay, previewBusinessDay } from "../services/businessDayService.js";
@@ -403,7 +404,9 @@ router.post("/:restaurantId/pos/orders", requirePosSession, async (req, res, nex
       sessionId: sessionId || null,
       customerJson: customer || {},
       notes,
-      deviceId: deviceContext(req).deviceId || null,
+      deviceId: req.posSessionDevice.id,
+      registerLocationId: req.posSessionDevice.locationId || null,
+      idempotencyKey: req.get("idempotency-key") || null,
       entitlementVerified: Boolean(req.entitlementDecision?.allowed)
     });
     if (result.performance) {
@@ -413,7 +416,43 @@ router.post("/:restaurantId/pos/orders", requirePosSession, async (req, res, nex
         `pos-order-total;dur=${result.performance.serviceTotalMs}`
       ].join(", "));
     }
-    res.status(201).json(result);
+    res.status(result.replayed ? 200 : 201).json(result);
+  } catch (error) {
+    next(error);
+  }
+});
+
+// Open checks: one order with its kitchen tickets and history.
+router.get("/:restaurantId/pos/orders/:orderId/check", posReadLimiter, requirePosSession, async (req, res, next) => {
+  try {
+    res.json(await getCheck({ restaurantId: req.resolvedRestaurantId, user: req.user, orderId: req.params.orderId, sessionDevice: req.posSessionDevice }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// Adds items to an unpaid order. Only these items go to the kitchen.
+router.post("/:restaurantId/pos/orders/:orderId/items", requirePosSession, async (req, res, next) => {
+  try {
+    const result = await addItemsToOpenOrder({ restaurantId: req.resolvedRestaurantId, user: req.user, orderId: req.params.orderId, quoteId: req.body?.quoteId, idempotencyKey: req.get("idempotency-key"), sessionDevice: req.posSessionDevice });
+    res.status(result.replayed ? 200 : 201).json(result);
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.patch("/:restaurantId/pos/orders/:orderId/items/:itemId", requirePosSession, async (req, res, next) => {
+  try {
+    const result = await changeItemInstructions({ restaurantId: req.resolvedRestaurantId, user: req.user, orderId: req.params.orderId, itemId: req.params.itemId, specialInstructions: req.body?.specialInstructions, idempotencyKey: req.get("idempotency-key"), sessionDevice: req.posSessionDevice });
+    res.json(result);
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.patch("/:restaurantId/pos/orders/:orderId/table", requirePosSession, async (req, res, next) => {
+  try {
+    res.json(await assignCheckTable({ restaurantId: req.resolvedRestaurantId, user: req.user, orderId: req.params.orderId, tableNumber: req.body?.tableNumber, sessionDevice: req.posSessionDevice }));
   } catch (error) {
     next(error);
   }

@@ -11,11 +11,12 @@ export function idleLockMinutes(settingsJson) {
 }
 
 const ALLOWED = {
-  GET: ["bootstrap", "config", "menu", "held-orders", "open-orders", "recent-orders", "shifts/current", "orders/[^/]+/receipt",
+  GET: ["bootstrap", "config", "menu", "held-orders", "open-orders", "recent-orders", "shifts/current", "orders/[^/]+/receipt", "orders/[^/]+/check",
     "terminal/readers", "payments/terminal/status", "business-day/[^/]+", "corrections", "corrections/cashier-limit", "corrections/approvers"],
-  POST: ["quotes", "orders", "held-orders", "held-orders/[^/]+/(?:recall|submit)", "payments/cash", "payments/cash/refund", "payments/card/refund", "orders/[^/]+/void",
+  POST: ["quotes", "orders", "held-orders", "held-orders/[^/]+/(?:recall|submit)", "payments/cash", "payments/cash/refund", "payments/card/refund", "orders/[^/]+/void", "orders/[^/]+/items",
     "payments/card", "payments/terminal", "payments/terminal/cancel", "terminal/connection-token", "corrections/approvals", "corrections/manager-approvals",
-    "corrections/note", "business-day/[^/]+/close", "offline/reconcile", "shifts/clock-in", "shifts/[^/]+/clock-out", "devices/heartbeat"]
+    "corrections/note", "business-day/[^/]+/close", "offline/reconcile", "shifts/clock-in", "shifts/[^/]+/clock-out", "devices/heartbeat"],
+  PATCH: ["orders/[^/]+/items/[^/]+", "orders/[^/]+/table"]
 };
 const patterns = Object.fromEntries(Object.entries(ALLOWED).map(([method, paths]) => [method, new RegExp(`^/api/restaurants?/([^/]+)/pos/(?:${paths.join("|")})/?$`)]));
 
