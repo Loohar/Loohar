@@ -209,6 +209,25 @@ Expect merge conflicts or semantic overlap in:
 - Also touched: `apps/api/src/routes/orders.js` (tip route), `apps/api/src/routes/orderPayments.js` (refund schema and approvals route), `apps/api/src/modules/orderPayments/orderPaymentService.js` and `refundSweep.js` (refund path and status sync), `apps/api/src/services/cashRefundService.js`, `apps/api/src/services/notificationService.js` (one `finance_alert` template branch), `apps/api/src/middleware/errorHandler.js` (passes `error.publicDetails` on 4xx), and the tests `scripts/pos-cash-lifecycle-db-test.mjs`, `scripts/refund-idempotency-db-test.mjs`, `scripts/certify-pilot-staging.mjs` (reason code added to refund calls).
 - Migration ordering: this branch is `20261209090000`; the device branch is `20261208090000`. Neither touches the other's tables.
 
+## Current authority model for voids and refunds (replaces the amount tiers described earlier and below)
+
+Applies to cash refunds, card refunds and voids of submitted unpaid orders. The amount tested is the total returned on the order including this request, so splitting does not pass a limit.
+
+| Who | What they can do |
+| --- | --- |
+| Cashier | Never alone. With a manager's PIN, up to and including the cashier limit (default $50). |
+| Manager or restaurant administrator | Alone on their own sign-in, up to and including the manager limit (default $250). |
+| Above the manager limit | A restaurant owner performs it with a fresh authenticator check, or authorizes a manager through `POST /pos/corrections/approvals` on the owner's own sign-in. The earlier two-approver step above $250 no longer applies. |
+
+- Owners and restaurant administrators change both limits (`PUT /pos/corrections/limits`) with an authenticator code; only an owner may raise one above its default. Managers can read them. The cashier limit can never exceed the manager limit (application check under a per-restaurant lock, and the `FinancialCorrectionPolicy_limit_order_check` constraint).
+- A manager PIN approval is single-use, lasts five minutes, and is bound to the restaurant, order, operation, amount, register and requesting cashier. It never signs the manager in.
+- A cancelled unpaid order writes a `VOID` ledger row with `amountCents = 0`. The database accepts that shape only: an order id, no payment, refund, tender or provider fields, no tax, tip or fee change, and `afterJson.action = "UNPAID_ORDER_VOID"`. One per order. Day close lists these under `totals.unpaidVoids`, outside the money totals.
+- A card attempt blocks the void unless the provider confirms it cancelled, or declined and then cancelled. Pending, authorized, captured and unreadable states block.
+
+### Rolling back to the earlier code after this migration
+
+The earlier code runs against the migrated database. Two differences once new data exists: its day-close preview counts unpaid voids among corrections (at $0, so no money total changes), and changing the cashier limit above the stored manager limit (or above $250 where none is stored) fails with a server error from the database constraint.
+
 ## DECISIONS REQUIRED FROM THE OWNER (approved direction and what is still open)
 
 Approved by the owner (subject to production acceptance) and implemented as configurable defaults:
