@@ -49,7 +49,9 @@ export function summarizeDay(preview) {
       ["Cash", money(totals.sales?.byTender?.CASH)],
       ["Card", money(totals.sales?.byTender?.CARD)],
       ["Corrections", `${totals.corrections?.count ?? 0}, ${money(totals.corrections?.amountCents)}`],
-      ["Net collected", money(totals.netCollectedCents)]
+      ["Net collected", money(totals.netCollectedCents)],
+      // Cancelled before anyone paid: no money moved, so it is not part of the totals above.
+      ...(totals.unpaidVoids?.count ? [["Unpaid orders voided", `${totals.unpaidVoids.count}, ${money(totals.unpaidVoids.originalValueCents)} never collected`]] : [])
     ],
     blockers,
     discrepancyCents: reconciliation.discrepancyCents || 0,
@@ -69,9 +71,16 @@ export function closeBody({ locationId = null, discrepancyCents = 0, note = "", 
   return body;
 }
 
-export function limitUpdateBody({ dollars, mfaCode = "" }) {
-  const limitCents = dollarsToCents(dollars);
-  if (limitCents === null) return null;
+// Only the limit that was typed is sent. Anything typed but unreadable stops the whole save.
+export function limitUpdateBody({ cashierDollars = "", managerDollars = "", mfaCode = "" }) {
+  const body = {};
+  for (const [field, text] of [["cashierLimitCents", cashierDollars], ["managerLimitCents", managerDollars]]) {
+    if (!String(text).trim()) continue;
+    const cents = dollarsToCents(text);
+    if (cents === null) return null;
+    body[field] = cents;
+  }
+  if (!Object.keys(body).length) return null;
   const code = String(mfaCode || "").replace(/\s/g, "");
-  return { limitCents, ...(code ? { mfaCode: code } : {}) };
+  return { ...body, ...(code ? { mfaCode: code } : {}) };
 }

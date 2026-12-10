@@ -30,9 +30,12 @@ test("dollars become whole cents or are rejected, never rounded", () => {
   assert.equal(dollarsToCents("50.5"), 5050);
   assert.equal(dollarsToCents(" 12.34 "), 1234);
   for (const bad of ["", "abc", "-1", "1.234", "1e3", "5,00", "$5", "99999999"]) assert.equal(dollarsToCents(bad), null, bad);
-  assert.deepEqual(limitUpdateBody({ dollars: "75", mfaCode: " 123 456 " }), { limitCents: 7500, mfaCode: "123456" });
-  assert.deepEqual(limitUpdateBody({ dollars: "75" }), { limitCents: 7500 });
-  assert.equal(limitUpdateBody({ dollars: "7.555" }), null);
+  assert.deepEqual(limitUpdateBody({ cashierDollars: "75", mfaCode: " 123 456 " }), { cashierLimitCents: 7500, mfaCode: "123456" });
+  assert.deepEqual(limitUpdateBody({ managerDollars: "300" }), { managerLimitCents: 30000 });
+  assert.deepEqual(limitUpdateBody({ cashierDollars: "40", managerDollars: "200" }), { cashierLimitCents: 4000, managerLimitCents: 20000 });
+  assert.equal(limitUpdateBody({ cashierDollars: "7.555" }), null);
+  assert.equal(limitUpdateBody({ cashierDollars: "40", managerDollars: "abc" }), null, "one unreadable value saves nothing");
+  assert.equal(limitUpdateBody({}), null);
   assert.equal(money(5000), "$50.00");
   assert.equal(money(-250), "-$2.50");
 });
@@ -60,6 +63,10 @@ test("the summary shows the server's numbers and blockers; a blocker cannot be c
   assert.deepEqual(blocked.blockers.map((b) => b.label), ["Shifts still open", "SOMETHING_NEW"]);
   assert.equal(summarizeDay(preview({ closed: true })).canTryClose, false, "a closed day is never closed again");
   assert.equal(summarizeDay(null), null);
+  assert.ok(!ok.rows.some(([label]) => label === "Unpaid orders voided"));
+  const voided = summarizeDay(preview({ totals: { ...preview().totals, unpaidVoids: { count: 2, originalValueCents: 3100, financialImpactCents: 0 } } }));
+  assert.deepEqual(voided.rows.find(([label]) => label === "Unpaid orders voided"), ["Unpaid orders voided", "2, $31.00 never collected"]);
+  assert.deepEqual(voided.rows.find(([label]) => label === "Net collected"), ["Net collected", "$40.00"], "an unpaid void changes no money");
   assert.equal(summarizeDay(preview({ reconciliation: { blockers: [], discrepancyCents: 700 } })).discrepancyCents, 700);
 });
 
@@ -96,14 +103,16 @@ test("refusals and failures show the server's sentence and nothing is claimed cl
   assert.match(app, /closeDay=\{\(date, body\) => posApi\(`\/business-day\/\$\{encodeURIComponent\(date\)\}\/close`, \{ method: "POST", body \}\)\}/);
 });
 
-test("the cashier limit panel reads with a full sign-in, edits only for owners, sends the code once and shows the server's refusal", () => {
-  assert.match(panel, /api\(`\$\{base\}\/settings`/);
+test("the limits panel reads with a full sign-in, edits only for owners, sends the code once and shows the server's refusal", () => {
+  assert.match(panel, /pos\/corrections\/limits`/);
+  assert.match(panel, /api\(base, \{ token/);
+  assert.match(panel, /data-testid="manager-limit-input"/);
   assert.match(panel, /canEditCashierLimit\(role\)/);
   // A wrong authenticator code answers 401; the owner must see the message, not be signed out.
   assert.match(panel, /method: "PUT"[^)]*clearOnUnauthorized: false/);
   assert.match(panel, /setMfaCode\(""\)/, "the authenticator code is cleared after every attempt");
-  assert.match(panel, /failure\?\.message \|\| "The limit was not changed\."/);
-  assert.match(panel, /Only an owner or administrator can change this limit\./);
+  assert.match(panel, /failure\?\.message \|\| "The limits were not changed\."/);
+  assert.match(panel, /Only an owner or administrator can change these limits\./);
   assert.match(app, /<CashierLimit apiOnline=\{apiOnline\} token=\{token\} restaurantId=\{restaurantId\} role=\{user\?\.role\}/);
   assert.doesNotMatch(panel + screen, /console\.(log|info|warn|error)|localStorage|sessionStorage/, "nothing here logs or stores a code or PIN");
 });
