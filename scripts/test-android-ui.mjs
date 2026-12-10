@@ -201,6 +201,17 @@ for (const app of apps) {
   }
 
   try {
+    // A POS that has not been activated opens on its activation screen; sign-in is one tap away.
+    if (app === "pos") {
+      const opened = await waitFor(session.evaluate, `(() => {
+        const button = [...document.querySelectorAll("button")].find((entry) => /manager sign-in to set up/i.test(entry.textContent));
+        if (!button || !/activate this register/i.test(document.body.innerText)) return "";
+        button.click();
+        return "opened";
+      })()`);
+      check(app, "an unactivated register opens on activation", opened === "opened", await session.evaluate("document.body.innerText.slice(0, 120)"));
+    }
+
     const url = await waitFor(session.evaluate, "location.pathname.includes('/login') ? location.href : ''");
     check(app, "it routes to its own sign-in screen", Boolean(url), `at ${await session.evaluate("location.href")}`);
 
