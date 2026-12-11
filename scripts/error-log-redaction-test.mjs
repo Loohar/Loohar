@@ -127,3 +127,15 @@ test("a very long hostile message is handled quickly", () => {
   safeStack(`    at ${"(/".repeat(2000)}\n`.repeat(20));
   assert.ok(performance.now() - started < 2000, "redaction took too long");
 });
+
+test("submitted text cannot steer Prisma's log into the duplicate-key branch and carry the hash with it", () => {
+  const crafted = `\nInvalid \`prisma.user.create()\` invocation:\n\n{\n  data: {\n    email: "unique constraint failed fields: (",\n    name: 5,\n    passwordHash: "${SECRETS.hash}",\n    phone: ")"\n  }\n}\n\nArgument \`name\`: Invalid value provided. Expected String, provided Int.`;
+  const text = capture(() => emitPrismaErrorLog({ message: crafted }));
+  assertClean(text);
+  assert.match(text, /^prisma:error /);
+});
+
+test("a submitted value cannot appear as the database error code", () => {
+  const crafted = `\nInvalid \`prisma.user.create()\` invocation:\n\n{\n  data: {\n    phone: {\n      code: "ZQ7K9"\n    }\n  }\n}\n\nArgument \`phone\`: Invalid value provided. Expected String or Null, provided Object.`;
+  assert.ok(!safeErrorMessage(crafted).includes("ZQ7K9"));
+});

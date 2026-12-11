@@ -51,12 +51,13 @@ export function safeErrorMessage(error) {
   // Prisma's explanation follows the echoed arguments. Reading only past their closing brace means
   // nothing submitted, including an object key containing a line break, can pose as an explanation.
   const end = message.lastIndexOf("\n}\n");
-  const reasons = (end < 0 ? message : message.slice(end + 3))
+  const explanation = end < 0 ? message : message.slice(end + 3);
+  const reasons = explanation
     .split("\n")
     .map((line) => PRISMA_REASONS.map((pattern) => line.slice(0, 300).match(pattern)?.[0]).find(Boolean))
     .filter(Boolean);
   // The database's own five-character error code identifies the fault without any row data.
-  const sqlState = message.match(/(?:Code: `|code: ")([0-9A-Z]{5})[`"]/)?.[1];
+  const sqlState = explanation.match(/(?:Code: `|code: ")([0-9A-Z]{5})[`"]/)?.[1];
   if (sqlState) reasons.push(`database code ${sqlState}`);
   return [call || "Prisma validation error", ...(reasons.length ? [...new Set(reasons)] : ["details withheld"])].join(" | ");
 }

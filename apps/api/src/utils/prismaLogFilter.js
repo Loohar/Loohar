@@ -21,11 +21,12 @@ export function uniqueConstraintTarget(message = "") {
 }
 
 export function emitPrismaErrorLog(event, logger = console) {
-  const message = event?.message || "";
+  // Sanitize before looking at anything: the raw message repeats the query arguments, so submitted
+  // text could otherwise choose which branch runs and be copied out as the "constraint fields".
+  const message = safeErrorMessage(event?.message || "");
   if (classifyPrismaErrorLog(message) === "unique-constraint") {
     logger.info(`prisma:unique-constraint target=${uniqueConstraintTarget(message)}`);
     return;
   }
-  // A validation error message repeats the query arguments, password hashes included.
-  logger.error(`prisma:error ${safeErrorMessage(message)}`);
+  logger.error(`prisma:error ${message}`);
 }
