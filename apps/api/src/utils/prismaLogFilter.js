@@ -5,6 +5,8 @@
 // database failure, which leaves log-based alerting either paging on normal traffic or tuned so
 // loosely that it misses real faults. A unique violation nobody handles still reaches errorHandler,
 // which logs it as a warning with its route, so demoting these lines hides nothing.
+import { safeErrorMessage } from "./safeLog.js";
+
 const UNIQUE_CONSTRAINT_PATTERN = /Unique constraint failed/i;
 
 export function classifyPrismaErrorLog(message = "") {
@@ -24,5 +26,6 @@ export function emitPrismaErrorLog(event, logger = console) {
     logger.info(`prisma:unique-constraint target=${uniqueConstraintTarget(message)}`);
     return;
   }
-  logger.error(`prisma:error ${message}`);
+  // A validation error message repeats the query arguments, password hashes included.
+  logger.error(`prisma:error ${safeErrorMessage(message)}`);
 }

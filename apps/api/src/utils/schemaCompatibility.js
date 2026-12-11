@@ -1,3 +1,4 @@
+import { safeErrorMessage } from "./safeLog.js";
 import { prisma } from "../config/prisma.js";
 
 const REQUIRED_MIGRATIONS = [
@@ -163,7 +164,7 @@ export async function refreshSchemaCompatibility({ force = false } = {}) {
       });
       console.error("Schema compatibility check failed.", {
         code: error?.code,
-        message: error?.message
+        message: safeErrorMessage(error)
       });
     }
 

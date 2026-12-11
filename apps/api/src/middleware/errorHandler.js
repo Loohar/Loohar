@@ -1,4 +1,5 @@
 import { ZodError } from "zod";
+import { safeErrorDetails, safeErrorMessage, safeStack } from "../utils/safeLog.js";
 
 export function notFound(req, res) {
   res.status(404).json({ error: `Route not found: ${req.method} ${req.originalUrl}` });
@@ -13,7 +14,7 @@ function requestIdFor(req) {
 
 function structuredOperationalError({ req, res, status = 503, code, message }) {
   const requestId = requestIdFor(req);
-  console.error("Operational API error.", { requestId, code, path: req.originalUrl, method: req.method });
+  console.error("Operational API error.", { requestId, code, path: String(req.originalUrl || "").split("?")[0], method: req.method });
   return res.status(status).json({
     error: { code, message, requestId }
   });
@@ -26,7 +27,12 @@ function isPrismaMissingColumn(error) {
 }
 
 export function errorHandler(error, req, res, next) {
-  if (res.headersSent) return next(error);
+  if (res.headersSent) {
+    // Express's final handler prints the stack it is given, so it is given a safe one.
+    const safe = new Error(safeErrorMessage(error));
+    safe.stack = `Error: ${safe.message}\n${safeStack(error?.stack)}`;
+    return next(safe);
+  }
   if (error instanceof ZodError) {
     return res.status(400).json({ error: "Validation failed", details: error.flatten() });
   }
@@ -40,7 +46,7 @@ export function errorHandler(error, req, res, next) {
     return res.status(409).json({ error: "Unique constraint violation", details: error.meta });
   }
   if (["P1000", "P1001", "P1002", "P1017"].includes(error.code)) {
-    console.error("Database unavailable. Start PostgreSQL and verify DATABASE_URL.", error.message);
+    console.error("Database unavailable. Start PostgreSQL and verify DATABASE_URL.", safeErrorMessage(error));
     return res.status(503).json({ error: "Database unavailable. Start PostgreSQL and verify DATABASE_URL." });
   }
   if (isPrismaMissingColumn(error)) {
@@ -110,9 +116,7 @@ export function errorHandler(error, req, res, next) {
       method: req.method,
       route,
       status,
-      code: error.code,
-      message: error.message,
-      stack: error.stack
+      ...safeErrorDetails(error)
     });
   }
   res.status(status).json({

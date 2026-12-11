@@ -5,6 +5,7 @@ import rateLimit from "express-rate-limit";
 import helmet from "helmet";
 import http from "http";
 import morgan from "morgan";
+import { safeErrorDetails } from "./utils/safeLog.js";
 import { Server } from "socket.io";
 import authRoutes from "./routes/auth.js";
 import customerRoutes from "./routes/customer.js";
@@ -101,6 +102,14 @@ app.use(rateLimit({
   }
 }));
 // Request logs keep the path only: query strings can carry order tracking tokens.
+// Node prints an uncaught error in full before exiting. It still exits, but logs the safe form.
+for (const event of ["uncaughtException", "unhandledRejection"]) {
+  process.on(event, (error) => {
+    console.error(`Fatal ${event}.`, safeErrorDetails(error));
+    process.exit(1);
+  });
+}
+
 morgan.token("url-path", (req) => String(req.originalUrl || req.url || "").split("?")[0]);
 app.use(morgan(":method :url-path :status :response-time ms - :res[content-length]"));
 app.use((req, res, next) => {
