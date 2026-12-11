@@ -105,3 +105,25 @@ test("credential shapes are removed from any other message", () => {
     ["GET /x?token=SYNTHTOKEN&a=1", "SYNTHTOKEN"]
   ]) assert.ok(!redactSecrets(input).includes(secret), `not removed: ${input.split(" ")[0]}`);
 });
+
+test("a submitted object key cannot pose as Prisma's explanation", () => {
+  const message = `\nInvalid \`prisma.user.create()\` invocation:\n\n{\n  data: {\n    phone: {\n      "\nUnknown argument \`PLANTEDKEY": "x"\n    }\n  }\n}\n\nArgument \`phone\`: Invalid value provided. Expected String or Null, provided Object.`;
+  assert.equal(safeErrorMessage(message), "Invalid `prisma.user.create()` invocation | Argument `phone`: Invalid value provided. Expected String or Null");
+});
+
+test("a database failure keeps its error code and none of the row", () => {
+  const message = `\nInvalid \`prisma.$queryRaw()\` invocation:\n\nRaw query failed. Code: \`23502\`. Message: \`Failing row contains (${SECRETS.email}, ${SECRETS.hash})\``;
+  assert.equal(safeErrorMessage(message), "Invalid `prisma.$queryRaw()` invocation | database code 23502");
+});
+
+test("a database address is removed even when the password contains a slash", () => {
+  assert.ok(!redactSecrets("connect " + "postgresql://" + "user:syn/th" + "@host/db failed").includes("syn/th"));
+});
+
+test("a very long hostile message is handled quickly", () => {
+  const started = performance.now();
+  for (const unit of ["eyJ-", "postgresql://", "$2b$", "Bearer ", "?token="]) redactSecrets(unit.repeat(200000));
+  safeErrorMessage(`Invalid \`prisma.user.create()\` invocation:\n${"Argument ".repeat(200000)}`);
+  safeStack(`    at ${"(/".repeat(2000)}\n`.repeat(20));
+  assert.ok(performance.now() - started < 2000, "redaction took too long");
+});
